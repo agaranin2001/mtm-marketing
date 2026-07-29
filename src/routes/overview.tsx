@@ -114,7 +114,6 @@ const GALLERY_IMAGES = [
   { src: IMAGES.customers.erkiNool, label: 'Erki Nool', countryCode: 'ee' },
   { src: IMAGES.customers.adhamDjamalov, label: 'Adham Djamalov', countryCode: 'uz' },
   { src: IMAGES.customers.talalAlenezi, label: 'Talal Alenezi', countryCode: 'kw' },
-  { src: IMAGES.customers.aigerimAbilkadirova, label: 'Aigerim Abilkadirova', countryCode: 'kz' },
   { src: IMAGES.customers.toniLettner, label: 'Toni Lettner', countryCode: 'us' },
 ]
 

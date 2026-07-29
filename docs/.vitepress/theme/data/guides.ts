@@ -250,6 +250,7 @@ export const GUIDES: Record<string, GuideContent> = {
             title: "Add Athlete's Session",
             duration: '4:15',
             type: 'video',
+            videoUrl: 'https://youtu.be/G7TaycviofM',
             steps: [
               'From an athlete\'s Training calendar, click Add Session.',
               'Pick a session type, or start from an existing Session Template to save time.',
