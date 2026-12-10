@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
+import { VOICE_FILL_PATH, voiceFillMiddleware } from './server/voice-fill.js'
 
 // Minimal Node static server for the built marketing site.
 //   dist/            → React SPA (landing + /knowledge-hub)
@@ -20,6 +21,9 @@ app.use((req, res, next) => {
     res.set('X-Robots-Tag', 'noindex, nofollow')
   next()
 })
+
+// Athlete form: voice recording → form fields via OpenAI (OPENAI_API_KEY).
+app.post(VOICE_FILL_PATH, voiceFillMiddleware)
 
 // VitePress cleanUrls: for an extensionless request, serve `<path>.html` when it
 // exists. This must run BEFORE express.static so a guide page (e.g.

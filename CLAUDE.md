@@ -2,7 +2,7 @@
 
 Monetiseur's public marketing site (`monetiseur.pro`): a React/Vite SPA (landing page + Knowledge Hub launcher) with a VitePress docs site mounted at `/docs`. Two separate apps in one repo, served together in production by a single Express server.
 
-> Sibling repos: `monetiseur-web` (the authenticated product app) and `monetiseur` (Java backend). This repo is the public-facing marketing/docs site only — no auth, no backend calls beyond static content.
+> Sibling repos: `monetiseur-web` (the authenticated product app) and `monetiseur` (Java backend). This repo is the public-facing marketing/docs site only — no auth. The one server endpoint is the athlete form's voice fill (`server/voice-fill.js`, OpenAI API, needs `OPENAI_API_KEY`); form submissions go to a Google Apps Script (`integrations/athlete-form/`).
 
 ## Requirements
 

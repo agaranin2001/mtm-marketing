@@ -39,3 +39,22 @@ submission to `NOTIFY_EMAIL`.
 
 When you change `Code.gs` later, use **Deploy → Manage deployments → Edit → New version**.
 This keeps the same URL.
+
+## Fill by voice
+
+Each step (except the review) has a **Voice** button in the footer. It opens a recorder: the
+athlete speaks in any language, and when they stop talking (or tap stop) the step fills in by
+itself, and the form stays on that step. The fields are then filled in for them to check.
+Speaking again corrects or adds to what's there ("actually it's 74 kilos").
+
+- The browser records the audio and `server/voice-fill.js` sends it to OpenAI: first
+  `gpt-transcribe` turns it into text (the language is detected automatically), then
+  `gpt-6.2-sol` updates the step's fields from that text and the step's current values.
+  Requests are sent with `store: false`, so OpenAI doesn't keep the fill request.
+- The endpoint is `POST /api/athlete-form/voice-fill`, served by `server.js` in production and
+  by the Vite dev server locally. It allows 30 requests per visitor per 10 minutes and
+  recordings up to two minutes.
+- It needs **`OPENAI_API_KEY`** in the server's environment at runtime (Hostinger →
+  Environment variables). `OPENAI_MODEL` and `OPENAI_TRANSCRIBE_MODEL` optionally pick other
+  models. Without the key, the recorder says voice fill isn't available.
+- Recording needs HTTPS (or localhost) and the athlete's permission to use the microphone.

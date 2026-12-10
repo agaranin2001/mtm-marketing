@@ -1,8 +1,8 @@
 import type { CSSProperties, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { Check, ChevronLeft, Loader2, Plus, Trash2 } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { Check, ChevronLeft, Loader2, Mic, Plus, Square, Trash2, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IMAGES } from '@/lib/assets'
 import '@/styles/mtm-form.css'
@@ -180,6 +180,8 @@ function AthleteFormPage() {
   const [consent, setConsent] = useState(false)
   const [honeypot, setHoneypot] = useState('')
   const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'error'>('idle')
+  const [voiceOpen, setVoiceOpen] = useState(false)
+  const [voiceNote, setVoiceNote] = useState<{ kind: 'filled' | 'nothing', heard: string } | null>(null)
 
   // Keep this page out of search results.
   useEffect(() => {
@@ -198,6 +200,8 @@ function AthleteFormPage() {
   // Scroll to the top of the form on every step change (long steps on phones).
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
+    setVoiceOpen(false)
+    setVoiceNote(null)
   }, [step])
 
   const setPersonal = <K extends keyof Personal>(key: K, value: Personal[K]) =>
@@ -208,6 +212,127 @@ function AthleteFormPage() {
   const setInjury = updateAt(setInjuries)
   const setGoal = updateAt(setGoals)
   const setCompetition = updateAt(setCompetitions)
+
+  // What the step holds now, sent with a recording so speech can correct it.
+  function currentValues(stepKey: StepKey): object {
+    const pick = <K extends keyof Personal>(...keys: K[]) => Object.fromEntries(keys.map(k => [k, p[k]]))
+    switch (stepKey) {
+      case 'about': return pick('name', 'birthDate', 'sport', 'experience')
+      case 'body': return pick('height', 'weight', 'weightClass', 'dominantSide')
+      case 'work': return pick('job', 'jobHours', 'jobDays')
+      case 'training': return pick('trainingHours', 'trainingLocations', 'travelDate', 'travelDuration')
+      case 'injuries': return { entries: injuries.filter(i => JSON.stringify(i) !== JSON.stringify(newInjury())) }
+      case 'goals': return { entries: goals.filter(g => JSON.stringify(g) !== JSON.stringify(newGoal())) }
+      case 'competitions': return { entries: competitions.filter(c => JSON.stringify(c) !== JSON.stringify(newCompetition())) }
+      case 'contact': return contact
+      default: return {}
+    }
+  }
+
+  // Write what the AI made of the athlete's words into the step. It starts
+  // from the current values, so single fields are only overwritten with values
+  // it returns, and list steps get the full updated list back. Returns how
+  // many things were filled.
+  function applyVoice(stepKey: StepKey, fields: Record<string, unknown>): number {
+    let filled = 0
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v * 10) / 10) : null)
+    const iso = (v: unknown) => (typeof v === 'string' && validDate(v, { required: true }) ? v : null)
+    const rating = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 10 ? v : null)
+    const oneOf = <T extends string>(v: unknown, list: readonly T[]) => (list.includes(v as T) ? v as T : null)
+    const someOf = <T extends string>(v: unknown, list: readonly T[]) =>
+      (Array.isArray(v) ? list.filter(x => v.includes(x)) : [])
+    const entries = (v: unknown) =>
+      (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object').slice(0, MAX_ENTRIES) : [])
+    // Copy the values that are present onto a blank entry.
+    const fill = <T extends object>(base: T, values: Partial<Record<keyof T, unknown>>) => {
+      const out = { ...base }
+      for (const [k, v] of Object.entries(values) as [keyof T, unknown][]) {
+        if (v !== null && v !== undefined)
+          (out as Record<keyof T, unknown>)[k] = v
+      }
+      return out
+    }
+
+    if (stepKey === 'about' || stepKey === 'body' || stepKey === 'work' || stepKey === 'training') {
+      const next: Partial<Personal> = {}
+      const text = ['name', 'sport', 'job', 'trainingLocations', 'travelDuration'] as const
+      const numbers = ['experience', 'height', 'weight', 'weightClass', 'jobHours', 'trainingHours'] as const
+      for (const k of text) { const v = str(fields[k]); if (v) next[k] = v }
+      for (const k of numbers) { const v = num(fields[k]); if (v) next[k] = v }
+      for (const k of ['birthDate', 'travelDate'] as const) { const v = iso(fields[k]); if (v) next[k] = v }
+      const side = oneOf(fields.dominantSide, ['Right', 'Left', 'Both'] as const)
+      if (side) next.dominantSide = side
+      const days = someOf(fields.jobDays, DAYS)
+      if (days.length) next.jobDays = days
+      filled = Object.keys(next).length
+      setP(d => ({ ...d, ...next }))
+    }
+    if (stepKey === 'contact') {
+      const next: Partial<Contact> = {}
+      const email = str(fields.email)
+      if (email) next.email = email.replace(/\s+/g, '').toLowerCase()
+      const phone = str(fields.phone)
+      if (phone) next.phone = phone
+      const apps = someOf(fields.messengers, MESSENGERS)
+      if (apps.length) next.messengers = apps
+      filled = Object.keys(next).length
+      setContact(c => ({ ...c, ...next }))
+    }
+    if (stepKey === 'injuries') {
+      const added = entries(fields.entries).map((e) => {
+        const type = oneOf(e.type, INJURY_TYPES)
+        return fill(newInjury(), {
+          status: oneOf(e.status, ['Injured', 'Healed'] as const),
+          type,
+          typeOther: type === 'Other (describe)' ? str(e.typeOther) : null,
+          bodyPart: str(e.bodyPart),
+          cause: str(e.cause),
+          painRest: rating(e.painRest),
+          painUse: rating(e.painUse),
+          injuredOn: iso(e.injuredOn),
+          recoveredOn: iso(e.recoveredOn),
+          recoveredHow: str(e.recoveredHow),
+          recurring: oneOf(e.recurring, ['yes', 'no'] as const),
+          recurredOn: iso(e.recurredOn),
+          recurrence: str(e.recurrence),
+        })
+      })
+      filled = added.length
+      if (Array.isArray(fields.entries))
+        setInjuries(added)
+    }
+    if (stepKey === 'goals') {
+      const added = entries(fields.entries).map(e => fill(newGoal(), {
+        status: oneOf(e.status, ['Active', 'Completed', 'Paused'] as const),
+        description: str(e.description),
+        achieveBy: iso(e.achieveBy),
+      }))
+      filled = added.length
+      if (Array.isArray(fields.entries))
+        setGoals(added)
+    }
+    if (stepKey === 'competitions') {
+      const added = entries(fields.entries).map(e => fill(newCompetition(), {
+        name: str(e.name),
+        date: iso(e.date),
+        location: str(e.location),
+        durationDays: num(e.durationDays),
+        matches: num(e.matches),
+        goal: str(e.goal),
+        outcome: str(e.outcome),
+        readiness: rating(e.readiness),
+        injuryConcerns: str(e.injuryConcerns),
+        workedWell: str(e.workedWell),
+        needsImproving: str(e.needsImproving),
+        recoveryDays: num(e.recoveryDays),
+      }))
+      filled = added.length
+      if (Array.isArray(fields.entries))
+        setCompetitions(added)
+    }
+    return filled
+  }
 
   const key = STEPS[step]
   const msg = {
@@ -421,26 +546,48 @@ function AthleteFormPage() {
       intro={t('athleteForm.intro', 'Tell your coach about yourself, your injuries, goals and competitions. It takes about five minutes.')}
     >
       <form noValidate onSubmit={(e) => { e.preventDefault(); next() }} className="flex w-full flex-col">
-        {/* Progress: the app's Progress primitive, blue on a navy-tinted track. */}
-        <div className="mb-3 flex items-center justify-between text-[13px]" style={SUPPORT_FONT}>
-          <span className="font-semibold" style={{ color: C.navy }}>
-            {t('athleteForm.stepOf', 'Step {{current}} of {{total}}', { current: step + 1, total: STEPS.length })}
-          </span>
-          <span style={{ color: MUTED }}>{Math.round(progress)}%</span>
-        </div>
-        <div
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(progress)}
-          className="mb-8 h-2 w-full overflow-hidden rounded-full"
-          style={{ backgroundColor: 'rgba(7,2,51,0.2)' }}
-        >
-          <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${progress}%`, backgroundColor: C.blue }} />
-        </div>
-
         <h2 className="text-[20px] leading-tight font-bold" style={{ color: C.navy }}>{stepTitles[key]}</h2>
         {stepIntros[key] && <p className="mt-2 text-[14px] leading-relaxed" style={{ color: `${C.navy}b3` }}>{stepIntros[key]}</p>}
+
+        <AnimatePresence>
+          {key !== 'review' && voiceOpen && (
+            <VoiceRecorder
+              key={key}
+              step={key}
+              example={t(`athleteForm.voice.examples.${key}`, VOICE_EXAMPLES[key])}
+              current={currentValues(key)}
+              onClose={() => setVoiceOpen(false)}
+              onFilled={(fields, transcript) => {
+                const n = applyVoice(key, fields)
+                setVoiceOpen(false)
+                setVoiceNote(n
+                  ? { kind: 'filled', heard: transcript }
+                  : { kind: 'nothing', heard: transcript })
+              }}
+            />
+          )}
+        </AnimatePresence>
+        {voiceNote && key !== 'review' && (
+          <div role="status" className="mt-4 rounded-[10px] px-4 py-3 text-[13px] leading-relaxed" style={{ backgroundColor: voiceNote.kind === 'filled' ? `${C.success}14` : `${C.coral}14`, color: C.navy }}>
+            <p>
+              {voiceNote.kind === 'filled'
+                ? t('athleteForm.voice.filled', 'Filled in from what you said. Please check the fields below.')
+                : t('athleteForm.voice.nothing', 'We couldn’t find anything for this step in what you said.')}
+            </p>
+            {voiceNote.heard && <p className="mt-1 italic" style={{ color: MUTED }}>“{voiceNote.heard}”</p>}
+            <button
+              type="button"
+              onClick={() => { setVoiceOpen(true) }}
+              className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-semibold underline-offset-2 hover:underline"
+              style={{ color: C.coral }}
+            >
+              <Mic className="size-3.5" />
+              {voiceNote.kind === 'filled'
+                ? t('athleteForm.voice.again', 'Change something by voice')
+                : t('athleteForm.voice.tryAgain', 'Try again by voice')}
+            </button>
+          </div>
+        )}
 
         {/* Honeypot for bots: hidden from people and screen readers. */}
         <input
@@ -748,24 +895,52 @@ function AthleteFormPage() {
             the primary is navy, hovering to indigo, faded until the step is
             complete (as Log In is until both fields are filled). Pinned to
             the bottom of the screen so they stay in reach on long steps. */}
-        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[rgba(7,2,51,0.08)] bg-[#f8fafe]/90 px-5 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md max-sm:bg-[#F3F2F6]/90 sm:px-10 sm:py-4">
-        <div className="mx-auto flex w-full max-w-[520px] items-center gap-3">
-          {step > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-20 bg-[#f8fafe]/90 px-5 pt-4 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md max-sm:bg-[#F3F2F6]/90 sm:px-10 sm:pt-5 sm:pb-4">
+        {/* Progress: a full-width bar along the footer's top edge. */}
+        <div
+          role="progressbar"
+          aria-label={t('athleteForm.progress', 'Form progress')}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress)}
+          aria-valuetext={t('athleteForm.stepOf', 'Step {{current}} of {{total}}', { current: step + 1, total: STEPS.length })}
+          className="absolute inset-x-0 top-0 h-1"
+          style={{ backgroundColor: 'rgba(7,2,51,0.1)' }}
+        >
+          <div className="h-full transition-[width] duration-300" style={{ width: `${progress}%`, backgroundColor: C.blue }} />
+        </div>
+        {/* Back on the left, Voice in the middle, Continue on the right; the
+            empty cells keep Voice centred when Back is hidden. */}
+        <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3">
+          {step > 0 ? (
             <button
               type="button"
               onClick={back}
               disabled={status === 'sending'}
-              className="flex h-12 cursor-pointer items-center gap-1.5 rounded-full bg-[#F8FAFD] ps-4 pe-6 text-base font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-12 cursor-pointer items-center gap-1.5 justify-self-start rounded-full bg-[#F8FAFD] ps-4 pe-6 text-base font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8] disabled:cursor-not-allowed disabled:opacity-50"
               style={{ color: C.navy }}
             >
               <ChevronLeft className="size-4" />
               {t('athleteForm.back', 'Back')}
             </button>
-          )}
+          ) : <span />}
+          {key !== 'review' ? (
+            <button
+              type="button"
+              onClick={() => { setVoiceOpen(true); setVoiceNote(null) }}
+              disabled={status === 'sending'}
+              aria-label={t('athleteForm.voice.open', 'Fill by voice')}
+              title={t('athleteForm.voice.open', 'Fill by voice')}
+              className="flex h-12 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#fff1ec] text-base font-medium text-[#ff5a36] shadow-[inset_0_0_0_1px_#ff5a36] transition-colors hover:bg-[#ffe4da] max-sm:w-12 sm:ps-4 sm:pe-5"
+            >
+              <Mic className="size-5" />
+              <span className="max-sm:hidden">{t('athleteForm.voice.short', 'Voice')}</span>
+            </button>
+          ) : <span />}
           <button
             type="submit"
             disabled={status === 'sending'}
-            className={`flex h-12 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#070233] px-8 text-base font-medium text-white transition-[background-color,opacity] hover:bg-[#170486] disabled:cursor-wait ${hasErrors && status !== 'sending' ? 'opacity-40' : 'opacity-100'}`}
+            className={`flex h-12 w-full cursor-pointer items-center justify-center gap-2 justify-self-end rounded-full bg-[#070233] px-8 sm:w-auto sm:min-w-[220px] text-base font-medium text-white transition-[background-color,opacity] hover:bg-[#170486] disabled:cursor-wait ${hasErrors && status !== 'sending' ? 'opacity-40' : 'opacity-100'}`}
           >
             {status === 'sending'
               ? <><Loader2 className="size-4 animate-spin" />{t('athleteForm.sending', 'Sending…')}</>
@@ -787,6 +962,407 @@ function AthleteFormPage() {
 // the top; from `sm` up, the pale page with the mark centred above the form.
 
 const LOGO_MASK = `url(${IMAGES.auth.logoWhite}) center / contain no-repeat`
+
+// ── Voice fill ────────────────────────────────────────────────────────
+// The browser records the athlete; the server (server/voice-fill.js) has
+// OpenAI transcribe it, in whatever language they speak, and update the
+// step's fields from it, starting from what's already filled in.
+
+const VOICE_FILL_URL = '/api/athlete-form/voice-fill'
+
+const VOICE_EXAMPLES: Record<Exclude<StepKey, 'review'>, string> = {
+  about: '“I’m Jaan Tamm, born 14 March 2005. I do judo, for eight years now.”',
+  body: '“I’m 1.78 metres and 73 kilos, I fight in the under-73 class, and I’m right-handed.”',
+  work: '“I study at university, about 25 hours a week, Monday to Thursday.”',
+  training: '“I train 12 hours a week at Kalev club in Tallinn. I fly to a camp in Japan on 5 January for two weeks.”',
+  injuries: '“I sprained my left ankle last March landing a throw. It healed after six weeks of physio. My right shoulder still hurts when I lift, about 4 out of 10.”',
+  goals: '“I want to win the national championship by June, and make the national team this year.”',
+  competitions: '“Estonian Open on 10 February in Tallinn, two days. I want a medal and feel about 7 out of 10 ready.”',
+  contact: '“My email is jaan dot tamm at gmail dot com, phone plus 372 5123 4567. I use WhatsApp and Telegram.”',
+}
+
+const BARS = 44 // bars in the equalizer
+const BAR_MS = 70 // a new bar every…
+const SPEECH_LEVEL = 0.035 // loudness that counts as talking (RMS, 0–1)
+const SILENCE_MS = 3000 // stop this long after they stop talking
+const MAX_RECORDING_MS = 120_000
+
+// What the browser can record, in order of preference (Safari only does mp4).
+function recorderType() {
+  if (typeof MediaRecorder === 'undefined')
+    return null
+  return ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type)) ?? ''
+}
+
+function toBase64(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+}
+
+const clock = (ms: number) => {
+  const s = Math.floor(ms / 1000)
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+
+type VoicePhase = 'starting' | 'listening' | 'working' | 'error'
+
+function VoiceRecorder({ step, example, current, onClose, onFilled }: {
+  step: StepKey
+  example: string
+  current: object
+  onClose: () => void
+  onFilled: (fields: Record<string, unknown>, transcript: string) => void
+}) {
+  const { t } = useTranslation()
+  const id = useId()
+  const reduce = useReducedMotion()
+  const [phase, setPhase] = useState<VoicePhase>('starting')
+  const [error, setError] = useState<string | null>(null)
+  const [bars, setBars] = useState<number[]>(() => Array.from({ length: BARS }, () => 0))
+  const [level, setLevel] = useState(0)
+  const [elapsed, setElapsed] = useState(0)
+  const dialog = useRef<HTMLDivElement>(null)
+  const session = useRef<{ stop: (send: boolean) => void } | null>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = () => { session.current?.stop(false); onClose() }
+  // The latest props for the async recording code.
+  const latest = useRef({ step, current, onFilled })
+  latest.current = { step, current, onFilled }
+  // Each recording gets a number; closing the dialog (or starting again) moves
+  // it on, so a recording that's still starting or being filled in is dropped.
+  const run = useRef(0)
+
+  async function send(blob: Blob, type: string, mine: number) {
+    setPhase('working')
+    try {
+      const res = await fetch(VOICE_FILL_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step: latest.current.step, audio: await toBase64(blob), mime: type, current: latest.current.current, today: TODAY }),
+      })
+      const body = await res.json().catch(() => null) as { ok?: boolean, error?: string, transcript?: string, fields?: Record<string, unknown> } | null
+      if (mine !== run.current)
+        return
+      if (res.ok && body?.ok && body.fields) {
+        latest.current.onFilled(body.fields, body.transcript ?? '')
+        return
+      }
+      const code = body?.error
+      setError(code === 'no_speech'
+        ? t('athleteForm.voice.errors.noSpeech', 'We didn’t catch anything. Try again, a little closer to the microphone.')
+        : code === 'rate_limited' || code === 'busy'
+          ? t('athleteForm.voice.errors.busy', 'Too many requests right now. Wait a minute and try again.')
+          : code === 'not_configured'
+            ? t('athleteForm.voice.errors.off', 'Voice fill isn’t available right now. Please fill the fields in yourself.')
+            : t('athleteForm.voice.errors.failed', 'We couldn’t process that. Try again, or fill the fields in yourself.'))
+    }
+    catch {
+      setError(t('athleteForm.voice.errors.offline', 'No connection. Check your internet and try again.'))
+    }
+    setPhase('error')
+  }
+
+  async function record() {
+    const mine = ++run.current
+    setError(null)
+    setPhase('starting')
+    setBars(Array.from({ length: BARS }, () => 0))
+    setElapsed(0)
+    const type = recorderType()
+    if (type === null || !navigator.mediaDevices?.getUserMedia) {
+      setError(t('athleteForm.voice.errors.unsupported', 'Voice recording isn’t supported in this browser. Please fill the fields in yourself.'))
+      setPhase('error')
+      return
+    }
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+    }
+    catch {
+      setError(t('athleteForm.voice.errors.mic', 'Microphone access is blocked. Allow it in your browser settings and try again.'))
+      setPhase('error')
+      return
+    }
+    if (mine !== run.current) {
+      stream.getTracks().forEach(track => track.stop())
+      return
+    }
+
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
+    const chunks: Blob[] = []
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+
+    // Loudness for the equalizer and for noticing when they've finished.
+    const audio = new AudioContext()
+    const analyser = audio.createAnalyser()
+    analyser.fftSize = 1024
+    audio.createMediaStreamSource(stream).connect(analyser)
+    const samples = new Uint8Array(analyser.fftSize)
+
+    const started = performance.now()
+    let spoke = false
+    let lastSound = started
+    let lastBar = 0
+    let peak = 0
+    let frame = 0
+    let done = false
+
+    const stop = (sendIt: boolean) => {
+      if (done)
+        return
+      done = true
+      cancelAnimationFrame(frame)
+      recorder.onstop = () => {
+        stream.getTracks().forEach(track => track.stop())
+        void audio.close()
+        session.current = null
+        if (sendIt && spoke)
+          void send(new Blob(chunks, { type: recorder.mimeType || type }), recorder.mimeType || type, mine)
+        else if (sendIt) {
+          setError(t('athleteForm.voice.errors.noSpeech', 'We didn’t catch anything. Try again, a little closer to the microphone.'))
+          setPhase('error')
+        }
+      }
+      if (recorder.state !== 'inactive')
+        recorder.stop()
+      else
+        recorder.onstop(new Event('stop'))
+    }
+    session.current = { stop }
+
+    const tick = (now: number) => {
+      analyser.getByteTimeDomainData(samples)
+      let sum = 0
+      for (const v of samples) sum += ((v - 128) / 128) ** 2
+      const rms = Math.sqrt(sum / samples.length)
+      peak = Math.max(peak, rms)
+      if (rms > SPEECH_LEVEL) {
+        spoke = true
+        lastSound = now
+      }
+      if (now - lastBar >= BAR_MS) {
+        const height = Math.min(1, peak * 6)
+        setBars(list => [...list.slice(1), height])
+        setLevel(height)
+        setElapsed(now - started)
+        peak = 0
+        lastBar = now
+      }
+      if ((spoke && now - lastSound > SILENCE_MS) || now - started > MAX_RECORDING_MS)
+        stop(true)
+      else
+        frame = requestAnimationFrame(tick)
+    }
+
+    recorder.start(250)
+    setPhase('listening')
+    frame = requestAnimationFrame(tick)
+  }
+
+  // Start listening as soon as the dialog opens; let go of the mic on close.
+  useEffect(() => {
+    void record()
+    return () => {
+      run.current++
+      session.current?.stop(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Modal behaviour: lock page scroll, close on Escape, keep Tab inside, and
+  // put focus back where it was afterwards.
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    const overflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    dialog.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape')
+        closeRef.current()
+      if (e.key === 'Tab' && dialog.current) {
+        const items = [...dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+        const first = items[0]
+        const last = items[items.length - 1]
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus() }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus() }
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = overflow
+      previous?.focus?.()
+    }
+  }, [])
+
+  const listening = phase === 'listening'
+  const working = phase === 'working'
+  const label = phase === 'starting'
+    ? t('athleteForm.voice.starting', 'Starting the microphone')
+    : listening
+      ? t('athleteForm.voice.listening', 'AI listening')
+      : working
+        ? t('athleteForm.voice.working', 'Filling in your answers')
+        : t('athleteForm.voice.stopped', 'Stopped')
+  const glow = listening ? level : 0
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center sm:items-center sm:p-6">
+      <motion.div
+        aria-hidden="true"
+        className="absolute inset-0 bg-[#070233]/45 backdrop-blur-[2px]"
+        onClick={() => { if (!working) closeRef.current() }}
+        initial={reduce ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
+      />
+      <motion.div
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-hint`}
+        className="relative flex max-h-[94dvh] w-full flex-col items-center overflow-y-auto rounded-t-[28px] px-6 pt-14 pb-[max(24px,env(safe-area-inset-bottom))] text-center shadow-[0_24px_64px_rgba(7,2,51,0.25)] sm:max-w-[460px] sm:rounded-[28px] sm:px-10 sm:pb-8"
+        style={{ background: 'radial-gradient(120% 70% at 50% 52%, #ffe3d8 0%, #fff4ef 45%, #fffaf8 100%)' }}
+        initial={reduce ? false : { opacity: 0, y: 40 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={reduce ? { opacity: 0 } : { opacity: 0, y: 40 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      >
+        <button
+          type="button"
+          onClick={() => closeRef.current()}
+          aria-label={t('athleteForm.voice.close', 'Close')}
+          className="absolute start-4 top-4 flex size-10 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[#070233]/5"
+          style={{ color: C.navy }}
+        >
+          <X className="size-6" />
+        </button>
+
+        <h2 id={`${id}-title`} className="text-[24px] leading-tight font-bold sm:text-[26px]" style={{ color: C.navy }}>
+          {t('athleteForm.voice.title', 'Tell us in your own words')}
+        </h2>
+        <p id={`${id}-hint`} className="mt-3 max-w-[340px] text-[14px] leading-relaxed" style={{ color: MUTED }}>
+          {t('athleteForm.voice.hint', 'Speak freely, in any language. When you stop talking, we fill in this step for you to check. For example:')}
+          {' '}<span className="italic">{example}</span>
+        </p>
+
+        {/* The microphone, glowing with their voice. */}
+        <div className="relative mt-6 flex size-[260px] items-center justify-center" aria-hidden="true">
+          {[1, 0.78, 0.58].map((size, i) => (
+            <motion.span
+              key={size}
+              className="absolute rounded-full"
+              style={{ width: `${size * 100}%`, height: `${size * 100}%`, background: `radial-gradient(circle, rgba(255,90,54,${0.1 + i * 0.07}) 0%, rgba(255,90,54,${0.04 + i * 0.04}) 70%, transparent 100%)` }}
+              animate={reduce
+                ? undefined
+                : working
+                  ? { scale: [1, 1.05, 1], opacity: [0.7, 1, 0.7] }
+                  : { scale: 1 + glow * (0.18 - i * 0.04), opacity: listening ? 0.75 + glow * 0.25 : 0.6 }}
+              transition={working ? { duration: 1.6, repeat: Infinity, ease: 'easeInOut', delay: i * 0.15 } : { type: 'spring', stiffness: 260, damping: 18 }}
+            />
+          ))}
+          <span
+            className="absolute top-[18%] text-[12px] font-semibold tracking-[0.18em] uppercase"
+            style={{ color: phase === 'error' ? C.red : MUTED }}
+          >
+            {label}{phase !== 'error' && <AnimatedDots />}
+          </span>
+          <motion.span
+            className="relative flex size-[92px] items-center justify-center rounded-full text-white shadow-[0_12px_32px_rgba(255,90,54,0.45)]"
+            style={{ background: 'linear-gradient(160deg, #ff9a6b 0%, #ff5a36 70%)' }}
+            animate={reduce ? undefined : { scale: 1 + glow * 0.12 }}
+            transition={{ type: 'spring', stiffness: 300, damping: 15 }}
+          >
+            {working ? <Loader2 className="size-9 animate-spin" /> : <Mic className="size-10" strokeWidth={2.2} />}
+          </motion.span>
+        </div>
+
+        {/* Timer and equalizer: newest sound on the right. */}
+        <span
+          className="-mt-4 rounded-full px-5 py-1.5 text-[20px] font-medium tabular-nums"
+          style={{ backgroundColor: 'rgba(7,2,51,0.06)', color: C.navy, ...SUPPORT_FONT }}
+          aria-hidden="true"
+        >
+          {clock(elapsed)}
+        </span>
+        <div className="mt-5 flex h-16 w-full items-center justify-center gap-[3px]" aria-hidden="true">
+          {bars.map((h, i) => (
+            <span
+              key={i}
+              className="w-[3px] shrink-0 rounded-full transition-[height] duration-75"
+              style={{
+                height: `${Math.max(3, h * 64)}px`,
+                backgroundColor: h === 0 ? 'rgba(7,2,51,0.25)' : i >= BARS - 10 && listening ? C.coral : 'rgba(7,2,51,0.55)',
+              }}
+            />
+          ))}
+        </div>
+
+        <div className="mt-6 flex min-h-[92px] flex-col items-center justify-start" aria-live="polite">
+          {phase === 'error'
+            ? (
+                <>
+                  <p role="alert" className="max-w-[320px] text-[14px] leading-snug" style={{ color: C.red }}>{error}</p>
+                  <button
+                    type="button"
+                    onClick={() => void record()}
+                    data-autofocus
+                    className="mt-4 flex h-11 cursor-pointer items-center gap-2 rounded-full bg-[#070233] px-6 text-[14px] font-medium text-white transition-colors hover:bg-[#170486]"
+                  >
+                    <Mic className="size-4" />
+                    {t('athleteForm.voice.retry', 'Try again')}
+                  </button>
+                </>
+              )
+            : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => session.current?.stop(true)}
+                    disabled={!listening}
+                    data-autofocus
+                    aria-label={t('athleteForm.voice.done', 'I’m done')}
+                    className="flex size-14 cursor-pointer items-center justify-center rounded-full bg-[#070233]/8 transition-colors hover:bg-[#070233]/12 disabled:cursor-default disabled:opacity-40"
+                    style={{ color: C.navy }}
+                  >
+                    <Square className="size-5 fill-current" />
+                  </button>
+                  <span className="mt-2 text-[13px]" style={{ color: MUTED }}>
+                    {working
+                      ? t('athleteForm.voice.wait', 'One moment…')
+                      : t('athleteForm.voice.doneHint', 'Tap when you’re done, or just stop talking')}
+                  </span>
+                </>
+              )}
+        </div>
+
+        <p className="mt-4 max-w-[340px] text-[11px] leading-snug" style={{ color: MUTED }}>
+          {t('athleteForm.voice.privacy', 'Your recording is processed by an AI service (OpenAI) to fill in this step. Nothing is saved until you submit the form.')}
+        </p>
+      </motion.div>
+    </div>
+  )
+}
+
+// “…” that fills in one dot at a time.
+function AnimatedDots() {
+  const reduce = useReducedMotion()
+  if (reduce)
+    return <>…</>
+  return (
+    <span className="inline-flex">
+      {[0, 1, 2].map(i => (
+        <motion.span key={i} animate={{ opacity: [0.2, 1, 0.2] }} transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2 }}>.</motion.span>
+      ))}
+    </span>
+  )
+}
 
 const HEADING_CLASS = 'text-center text-[30px] leading-[0.92] font-bold tracking-[-0.01em] uppercase sm:text-[38px]'
 
