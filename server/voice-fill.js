@@ -29,6 +29,12 @@ const RATE_LIMIT = { requests: 30, windowMs: 10 * 60 * 1000 } // per IP
 // Keep these lists in step with src/routes/athlete-form.tsx.
 const INJURY_TYPES = ['Burns', 'Cuts/Lacerations', 'Dislocations', 'Bone fractures', 'Tendinitis', 'Bursitis', 'Sprains/Strains', 'Golfer’s Elbow', 'Tennis Elbow', 'Shin Splints', 'Plantar Fasciitis', 'Nerve pain', 'Concussions', 'Other (describe)']
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+// Option lists the form offers (src/routes/athlete-form.tsx).
+const SPORTS = ['Football', 'Basketball', 'Tennis', 'Judo', 'Karate', 'Boxing', 'MMA', 'Wrestling', 'Taekwondo', 'Swimming', 'Athletics', 'Volleyball', 'Handball', 'Cycling', 'Gymnastics', 'Weightlifting', 'Fencing', 'Archery', 'Shooting', 'Rugby', 'Hockey', 'Badminton', 'Table Tennis', 'Rowing', 'Sailing', 'Other']
+const JOBS = ['Student', 'Full-time job', 'Part-time job', 'Self-employed', 'Full-time athlete', 'Other']
+const JOB_HOURS = ['Under 10', '10–20', '20–30', '30–40', '40+']
+const TRAINING_VOLUMES = ['Under 5', '5–10', '10–15', '15–20', '20–25', '25–30', '30+']
+const TRAINING_PLACES = ['Club', 'Gym', 'Training centre', 'School or university', 'Home', 'Outdoors', 'Other']
 const MESSENGERS = ['WhatsApp', 'Telegram', 'Facebook Messenger', 'Viber', 'Signal', 'Instagram', 'WeChat', 'iMessage']
 
 // Every field is nullable: null means "no value", so the page leaves whatever
@@ -42,23 +48,25 @@ const STEP_SCHEMAS = {
   about: z.object({
     name: text('Full name.'),
     birthDate: date('Date of birth.'),
-    sport: text('Main sport, e.g. "Judo".'),
+    sport: z.enum(SPORTS).nullable().describe('Main sport; "Other" when it is not in the list.'),
+    sportOther: text('The sport in their words, only when sport is "Other", else null.'),
     experience: num('Years in the sport.'),
   }),
   body: z.object({
     height: num('Height in centimetres.'),
     weight: num('Body weight in kilograms.'),
-    weightClass: num('Competition weight class in kilograms.'),
+    weightClass: text('Competition weight class in kg as written in the sport: "-73" for up to 73 kg, "+100" for over 100 kg; a plain number like "73" when unsure.'),
     dominantSide: z.enum(['Right', 'Left', 'Both']).nullable().describe('Dominant side (hand/leg).'),
   }),
   work: z.object({
-    job: text('Job or studies alongside the sport, e.g. "Student", "Accountant".'),
-    jobHours: num('Working or study hours per week.'),
+    job: z.enum(JOBS).nullable().describe('Job or studies alongside the sport; "Full-time athlete" if the sport is their only job, "Other" when none fits.'),
+    jobOther: text('What they do in their words, only when job is "Other", else null.'),
+    jobHours: z.enum(JOB_HOURS).nullable().describe('Working or study hours per week as a range; a value on a boundary goes to the higher range (20 h → "20–30").'),
     jobDays: z.array(z.enum(DAYS)).nullable().describe('Days of the week they work or study.'),
   }),
   training: z.object({
-    trainingHours: num('Current training volume, hours per week.'),
-    trainingLocations: text('Where they train: clubs, gyms or cities.'),
+    trainingHours: z.enum(TRAINING_VOLUMES).nullable().describe('Current training volume as a range of hours per week. Convert sessions to hours if needed; a value on a boundary goes to the higher range (10 h → "10–15", 30 h → "30+").'),
+    trainingLocations: z.enum(TRAINING_PLACES).nullable().describe('The main kind of place they train at; "Other" when none fits.'),
     travelDate: date('Start date of upcoming travel.'),
     travelDuration: text('How long the upcoming travel lasts, e.g. "2 weeks".'),
   }),

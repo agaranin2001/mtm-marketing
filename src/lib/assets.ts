@@ -14,6 +14,9 @@ export const IMAGES = {
   // Sign-in shell mark, copied from the product app (frontend/public/images/auth).
   auth: {
     logoWhite: '/images/auth/logo-white.svg',
+    // The athlete form's phone welcome screen: the product's hero banner
+    // (frontend/public/images/hero-banner.jpg) turned upright, 90° clockwise.
+    welcomeBg: '/images/auth/welcome-bg.jpg',
   },
   howItWorks: {
     step1: '/images/howitoworks1.avif',

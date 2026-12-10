@@ -34,6 +34,12 @@ const MAX_ENTRIES = 20
 const INJURY_STATUSES = ['Injured', 'Healed']
 const GOAL_STATUSES = ['Active', 'Completed', 'Paused']
 const SIDES = ['Right', 'Left', 'Both']
+// Working and training hours per week as ranges, and the main kind of place
+// they train at;
+// the form offers exactly these (src/routes/athlete-form.tsx).
+const JOB_HOURS = ['Under 10', '10–20', '20–30', '30–40', '40+']
+const TRAINING_VOLUMES = ['Under 5', '5–10', '10–15', '15–20', '20–25', '25–30', '30+']
+const TRAINING_PLACES = ['Club', 'Gym', 'Training centre', 'School or university', 'Home', 'Outdoors', 'Other']
 const CONTACT_HEADERS = ['Email', 'Phone', 'Messengers']
 const CONTACT_COL = 16 // column P, right after travel (O)
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
@@ -61,13 +67,13 @@ function doPost(e) {
       num(p.experience),
       num(p.height),
       num(p.weight),
-      num(p.weightClass),
+      clean(p.weightClass, 20),
       oneOf(p.dominantSide, SIDES),
       clean(p.job, 200),
-      num(p.jobHours),
+      oneOf(p.jobHours, JOB_HOURS),
       clean(p.jobDays, 60),
-      num(p.trainingHours),
-      clean(p.trainingLocations, 300),
+      oneOf(p.trainingHours, TRAINING_VOLUMES),
+      oneOf(p.trainingLocations, TRAINING_PLACES),
       [p.travelDate ? formatDate(date(p.travelDate)) : '', clean(p.travelDuration, 100)].filter(String).join(', '),
       email,
       clean(contact.phone, 30),

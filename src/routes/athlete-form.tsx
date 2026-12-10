@@ -1,7 +1,8 @@
-import type { CSSProperties, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
+import type { CSSProperties, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronLeft, Loader2, Mic, Plus, Square, Trash2, X } from 'lucide-react'
+import { DateField, SelectPicker, usePhone } from '@/components/athlete-form/Pickers'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IMAGES } from '@/lib/assets'
@@ -45,17 +46,19 @@ const DISPLAY_FONT: CSSProperties = { fontFamily: '\'Integral CF\', Montserrat, 
 interface Personal {
   name: string
   birthDate: string // yyyy-mm-dd
-  sport: string
+  sport: string // one of SPORTS; 'Other' → sportOther
+  sportOther: string
   experience: string // years in the sport
   height: string // cm
   weight: string // kg
-  weightClass: string // kg
+  weightClass: string // a class from WEIGHT_CLASSES for the sport, else kg
   dominantSide: '' | 'Right' | 'Left' | 'Both'
-  job: string
-  jobHours: string // hours per week
+  job: string // one of JOBS; 'Other' → jobOther
+  jobOther: string
+  jobHours: string // one of JOB_HOURS (hours per week)
   jobDays: string[] // which days in a week
-  trainingHours: string // weekly volume, hours
-  trainingLocations: string
+  trainingHours: string // weekly volume, one of TRAINING_VOLUMES (hours)
+  trainingLocations: string // one of TRAINING_PLACES
   travelDate: string // upcoming traveling: date…
   travelDuration: string // …and how long
 }
@@ -115,12 +118,14 @@ const EMPTY_PERSONAL: Personal = {
   name: '',
   birthDate: '',
   sport: '',
+  sportOther: '',
   experience: '',
   height: '',
   weight: '',
   weightClass: '',
   dominantSide: '',
   job: '',
+  jobOther: '',
   jobHours: '',
   jobDays: [],
   trainingHours: '',
@@ -134,6 +139,29 @@ const newCompetition = (): Competition => ({ name: '', date: '', location: '', d
 
 const MAX_ENTRIES = 20
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const
+// Sports, as the product lists them (Monetiseur Talent Management:
+// backend …/2026_07_21_130000_create_sport_lookup.php), plus Other.
+const SPORTS = ['Football', 'Basketball', 'Tennis', 'Judo', 'Karate', 'Boxing', 'MMA', 'Wrestling', 'Taekwondo', 'Swimming', 'Athletics', 'Volleyball', 'Handball', 'Cycling', 'Gymnastics', 'Weightlifting', 'Fencing', 'Archery', 'Shooting', 'Rugby', 'Hockey', 'Badminton', 'Table Tennis', 'Rowing', 'Sailing', 'Other'] as const
+const JOBS = ['Student', 'Full-time job', 'Part-time job', 'Self-employed', 'Full-time athlete', 'Other'] as const
+// Working or study hours per week; each range takes its lower bound.
+const JOB_HOURS = ['Under 10', '10–20', '20–30', '30–40', '40+'] as const
+// Senior weight classes (kg) of the sports that have one fixed set: IJF judo,
+// World Taekwondo, WKF karate, IWF weightlifting (2025). Stored as "-73 (men)".
+// Other sports type their class in kg.
+const CLASS_SETS: Record<string, { women: string[], men: string[] }> = {
+  Judo: { women: ['-48', '-52', '-57', '-63', '-70', '-78', '+78'], men: ['-60', '-66', '-73', '-81', '-90', '-100', '+100'] },
+  Taekwondo: { women: ['-46', '-49', '-53', '-57', '-62', '-67', '-73', '+73'], men: ['-54', '-58', '-63', '-68', '-74', '-80', '-87', '+87'] },
+  Karate: { women: ['-50', '-55', '-61', '-68', '+68'], men: ['-60', '-67', '-75', '-84', '+84'] },
+  Weightlifting: { women: ['-48', '-53', '-58', '-63', '-69', '-77', '-86', '+86'], men: ['-60', '-65', '-71', '-79', '-88', '-94', '-110', '+110'] },
+}
+const weightClasses = (sport: string) => {
+  const set = CLASS_SETS[sport]
+  return set ? [...set.women.map(c => `${c} (women)`), ...set.men.map(c => `${c} (men)`)] : null
+}
+// Weekly training volume, in hours: each range takes its lower bound, so 10 h is "10–15".
+const TRAINING_VOLUMES = ['Under 5', '5–10', '10–15', '15–20', '20–25', '25–30', '30+'] as const
+// The main kind of place they train at.
+const TRAINING_PLACES = ['Club', 'Gym', 'Training centre', 'School or university', 'Home', 'Outdoors', 'Other'] as const
 
 type StepKey = 'about' | 'body' | 'work' | 'training' | 'injuries' | 'goals' | 'competitions' | 'contact' | 'review'
 const STEPS: StepKey[] = ['about', 'body', 'work', 'training', 'injuries', 'goals', 'competitions', 'contact', 'review']
@@ -171,6 +199,10 @@ function AthleteFormPage() {
   const { t } = useTranslation()
 
   const [step, setStep] = useState(0)
+  // Phones open on a start screen with just the title and intro; the form
+  // steps then use the whole sheet.
+  const phone = usePhone()
+  const [started, setStarted] = useState(false)
   const [p, setP] = useState<Personal>(EMPTY_PERSONAL)
   const [injuries, setInjuries] = useState<Injury[]>([])
   const [goals, setGoals] = useState<Goal[]>([])
@@ -217,9 +249,9 @@ function AthleteFormPage() {
   function currentValues(stepKey: StepKey): object {
     const pick = <K extends keyof Personal>(...keys: K[]) => Object.fromEntries(keys.map(k => [k, p[k]]))
     switch (stepKey) {
-      case 'about': return pick('name', 'birthDate', 'sport', 'experience')
+      case 'about': return pick('name', 'birthDate', 'sport', 'sportOther', 'experience')
       case 'body': return pick('height', 'weight', 'weightClass', 'dominantSide')
-      case 'work': return pick('job', 'jobHours', 'jobDays')
+      case 'work': return pick('job', 'jobOther', 'jobHours', 'jobDays')
       case 'training': return pick('trainingHours', 'trainingLocations', 'travelDate', 'travelDuration')
       case 'injuries': return { entries: injuries.filter(i => JSON.stringify(i) !== JSON.stringify(newInjury())) }
       case 'goals': return { entries: goals.filter(g => JSON.stringify(g) !== JSON.stringify(newGoal())) }
@@ -256,11 +288,32 @@ function AthleteFormPage() {
 
     if (stepKey === 'about' || stepKey === 'body' || stepKey === 'work' || stepKey === 'training') {
       const next: Partial<Personal> = {}
-      const text = ['name', 'sport', 'job', 'trainingLocations', 'travelDuration'] as const
-      const numbers = ['experience', 'height', 'weight', 'weightClass', 'jobHours', 'trainingHours'] as const
+      const text = ['name', 'sportOther', 'jobOther', 'travelDuration'] as const
+      const numbers = ['experience', 'height', 'weight'] as const
       for (const k of text) { const v = str(fields[k]); if (v) next[k] = v }
       for (const k of numbers) { const v = num(fields[k]); if (v) next[k] = v }
       for (const k of ['birthDate', 'travelDate'] as const) { const v = iso(fields[k]); if (v) next[k] = v }
+      const sport = oneOf(fields.sport, SPORTS)
+      if (sport) next.sport = sport
+      const job = oneOf(fields.job, JOBS)
+      if (job) next.job = job
+      const hours = oneOf(fields.jobHours, JOB_HOURS)
+      if (hours) next.jobHours = hours
+      // A class as said ("-73", "+100"): matched to the sport's set by its
+      // number, unique within each set; for other sports, the kg as a number.
+      const said = str(fields.weightClass)
+      if (said) {
+        const classes = weightClasses(next.sport ?? p.sport)
+        const kg = said.replace(/[^\d+.-]/g, '')
+        const match = classes
+          ? classes.find(c => c === said || c.startsWith(`${kg} (`)) ?? classes.find(c => c.startsWith(`-${kg.replace(/^[-+]/, '')} (`))
+          : (Number(kg.replace(/^[-+]/, '')) > 0 ? kg.replace(/^[-+]/, '') : null)
+        if (match) next.weightClass = match
+      }
+      const volume = oneOf(fields.trainingHours, TRAINING_VOLUMES)
+      if (volume) next.trainingHours = volume
+      const place = oneOf(fields.trainingLocations, TRAINING_PLACES)
+      if (place) next.trainingLocations = place
       const side = oneOf(fields.dominantSide, ['Right', 'Left', 'Both'] as const)
       if (side) next.dominantSide = side
       const days = someOf(fields.jobDays, DAYS)
@@ -350,8 +403,10 @@ function AthleteFormPage() {
       errors.name = t('athleteForm.errors.name', 'Please enter your full name.')
     if (!p.birthDate || !validDate(p.birthDate, { notFuture: true }))
       errors.birthDate = t('athleteForm.errors.birthDate', 'Please enter a valid date of birth.')
-    if (!p.sport.trim())
-      errors.sport = t('athleteForm.errors.sport', 'Please enter your sport.')
+    if (!p.sport)
+      errors.sport = t('athleteForm.errors.sport', 'Please choose your sport.')
+    else if (p.sport === 'Other' && !p.sportOther.trim())
+      errors.sportOther = t('athleteForm.errors.sportOther', 'Please enter your sport.')
     if (!inRange(p.experience, 0, 80))
       errors.experience = msg.number(0, 80)
   }
@@ -360,14 +415,10 @@ function AthleteFormPage() {
       errors.height = msg.number(50, 250)
     if (!inRange(p.weight, 15, 250))
       errors.weight = msg.number(15, 250)
-    if (!inRange(p.weightClass, 15, 250))
+    if (!weightClasses(p.sport) && !inRange(p.weightClass, 15, 250))
       errors.weightClass = msg.number(15, 250)
   }
-  if (key === 'work' && !inRange(p.jobHours, 0, 100))
-    errors.jobHours = msg.number(0, 100)
   if (key === 'training') {
-    if (!inRange(p.trainingHours, 0, 100))
-      errors.trainingHours = msg.number(0, 100)
     if (!validDate(p.travelDate))
       errors.travelDate = msg.date
   }
@@ -424,10 +475,24 @@ function AthleteFormPage() {
   const hasErrors = Object.keys(errors).length > 0
   const err = (k: string) => (touched ? errors[k] : undefined)
 
+  // Brings the first field that needs attention (on the review step, the
+  // terms) to the middle of the screen and focuses it, once the errors show.
+  const showFirstError = () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>('form [aria-invalid="true"]')
+      if (!el)
+        return
+      el.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+      el.focus({ preventScroll: true })
+    }))
+  }
+
   const next = () => {
     setTouched(true)
-    if (hasErrors)
+    if (hasErrors) {
+      showFirstError()
       return
+    }
     setTouched(false)
     if (step < STEPS.length - 1) {
       setStep(s => s + 1)
@@ -451,7 +516,12 @@ function AthleteFormPage() {
     // text/plain body keeps this a "simple" request (no CORS preflight),
     // which Apps Script web apps require.
     const payload = JSON.stringify({
-      personal: { ...p, jobDays: DAYS.filter(d => p.jobDays.includes(d)).join(', ') },
+      personal: {
+        ...p,
+        sport: p.sport === 'Other' ? p.sportOther.trim() : p.sport,
+        job: p.job === 'Other' ? (p.jobOther.trim() || 'Other') : p.job,
+        jobDays: DAYS.filter(d => p.jobDays.includes(d)).join(', '),
+      },
       injuries: injuries.map(inj => ({
         ...inj,
         type: inj.type === 'Other (describe)' ? `Other: ${inj.typeOther.trim()}` : inj.type,
@@ -535,19 +605,53 @@ function AthleteFormPage() {
   }
 
   const optional = t('athleteForm.optional', 'Optional')
+  const hPerWeek = t('athleteForm.units.hPerWeek', 'h/week')
+  const painLow = t('athleteForm.scale.painLow', '1 = Minimal')
+  const painHigh = t('athleteForm.scale.painHigh', '10 = Extreme')
+  const volumeLabel = (v: string) => `${v} ${hPerWeek}`
+  // Option labels from a fixed list, keyed by position (the values hold spaces).
+  const listLabel = (list: readonly string[], key: string, v: string) => {
+    const i = list.indexOf(v)
+    return i >= 0 ? t(`athleteForm.${key}.${i}`, v) : v
+  }
+  const listOptions = (list: readonly string[], key: string) => list.map(v => ({ value: v, label: listLabel(list, key, v) }))
+  // "-73 (men)" → "−73 kg · men"
+  const classLabel = (v: string) => {
+    const m = /^([-+]\d+) \((women|men)\)$/.exec(v)
+    return m ? `${m[1].replace('-', '−')} kg · ${m[2] === 'women' ? t('athleteForm.sex.women', 'women') : t('athleteForm.sex.men', 'men')}` : v
+  }
+  // A new sport drops a weight class picked from the old one's set.
+  const chooseSport = (v: string) => setP(d => (d.sport === v ? d : { ...d, sport: v, weightClass: '' }))
+  // Keyed by position: the values themselves hold spaces.
+  const placeLabel = (v: string) => {
+    const i = (TRAINING_PLACES as readonly string[]).indexOf(v)
+    return i >= 0 ? t(`athleteForm.trainingPlaces.${i}`, v) : v
+  }
   const yesNo = [
     { value: 'yes', label: t('athleteForm.yes', 'Yes') },
     { value: 'no', label: t('athleteForm.no', 'No') },
   ]
 
+  const pageHeading = <>{t('athleteForm.heading', 'Athlete')}{' '}<span style={{ color: C.red }}>{t('athleteForm.headingAccent', 'onboarding')}</span></>
+  const pageIntro = t('athleteForm.intro', 'Tell your coach about yourself, your injuries, goals and competitions. It takes about five minutes.')
+
+  if (phone && !started) {
+    return (
+      <WelcomeScreen
+        heading={pageHeading}
+        intro={t('athleteForm.welcome.intro', 'Tell your coach about yourself, your injuries, goals and competitions.')}
+        start={t('athleteForm.start', 'Start')}
+        note={t('athleteForm.welcome.note', 'It takes about five minutes. You can speak your answers instead of typing.')}
+        onStart={() => { setStarted(true); window.scrollTo({ top: 0 }) }}
+      />
+    )
+  }
+
   return (
-    <SplitShell
-      heading={<>{t('athleteForm.heading', 'Athlete')}{' '}<span style={{ color: C.red }}>{t('athleteForm.headingAccent', 'onboarding')}</span></>}
-      intro={t('athleteForm.intro', 'Tell your coach about yourself, your injuries, goals and competitions. It takes about five minutes.')}
-    >
+    <SplitShell heading={phone ? undefined : pageHeading} intro={phone ? undefined : pageIntro}>
       <form noValidate onSubmit={(e) => { e.preventDefault(); next() }} className="flex w-full flex-col">
-        <h2 className="text-[20px] leading-tight font-bold" style={{ color: C.navy }}>{stepTitles[key]}</h2>
-        {stepIntros[key] && <p className="mt-2 text-[14px] leading-relaxed" style={{ color: `${C.navy}b3` }}>{stepIntros[key]}</p>}
+        <h2 className="text-center text-[20px] leading-tight font-bold" style={{ color: C.navy }}>{stepTitles[key]}</h2>
+        {stepIntros[key] && <p className="mx-auto mt-2 max-w-[440px] text-center text-[14px] leading-relaxed" style={{ color: `${C.navy}b3` }}>{stepIntros[key]}</p>}
 
         <AnimatePresence>
           {key !== 'review' && voiceOpen && (
@@ -614,7 +718,10 @@ function AthleteFormPage() {
               <>
                 <TextField label={t('athleteForm.fields.name', 'Full name')} error={err('name')} autoFocus autoComplete="name" value={p.name} onValue={v => setPersonal('name', v)} />
                 <TextField label={t('athleteForm.fields.birthDate', 'Date of birth')} error={err('birthDate')} type="date" required autoComplete="bday" min="1900-01-01" max={TODAY} value={p.birthDate} onValue={v => setPersonal('birthDate', v)} />
-                <TextField label={t('athleteForm.fields.sport', 'Sport')} hint={t('athleteForm.hints.sport', 'For example judo, football or athletics.')} error={err('sport')} value={p.sport} onValue={v => setPersonal('sport', v)} />
+                <SelectField label={t('athleteForm.fields.sport', 'Sport')} error={err('sport')} value={p.sport} onValue={chooseSport} options={listOptions(SPORTS, 'sports')} />
+                {p.sport === 'Other' && (
+                  <TextField label={t('athleteForm.fields.sportOther', 'Your sport')} error={err('sportOther')} value={p.sportOther} onValue={v => setPersonal('sportOther', v)} />
+                )}
                 <TextField label={t('athleteForm.fields.experience', 'Experience')} suffix={t('athleteForm.units.years', 'years')} optionalLabel={optional} hint={t('athleteForm.hints.experience', 'Years in the sport.')} error={err('experience')} type="number" inputMode="decimal" min={0} max={80} value={p.experience} onValue={v => setPersonal('experience', v)} />
               </>
             )}
@@ -625,7 +732,9 @@ function AthleteFormPage() {
                   <TextField label={t('athleteForm.fields.height', 'Height')} suffix="cm" optionalLabel={optional} error={err('height')} autoFocus type="number" inputMode="decimal" min={50} max={250} value={p.height} onValue={v => setPersonal('height', v)} />
                   <TextField label={t('athleteForm.fields.weight', 'Weight')} suffix="kg" optionalLabel={optional} error={err('weight')} type="number" inputMode="decimal" min={15} max={250} value={p.weight} onValue={v => setPersonal('weight', v)} />
                 </div>
-                <TextField label={t('athleteForm.fields.weightClass', 'Weight class')} suffix="kg" optionalLabel={optional} hint={t('athleteForm.hints.weightClass', 'If your sport has weight classes.')} error={err('weightClass')} type="number" inputMode="decimal" min={15} max={250} value={p.weightClass} onValue={v => setPersonal('weightClass', v)} />
+                {weightClasses(p.sport)
+                  ? <SelectField label={t('athleteForm.fields.weightClass', 'Weight class')} optionalLabel={optional} value={p.weightClass} onValue={v => setPersonal('weightClass', v)} options={weightClasses(p.sport)!.map(v => ({ value: v, label: classLabel(v) }))} />
+                  : <TextField label={t('athleteForm.fields.weightClass', 'Weight class')} suffix="kg" optionalLabel={optional} hint={t('athleteForm.hints.weightClass', 'If your sport has weight classes.')} error={err('weightClass')} type="number" inputMode="decimal" min={15} max={250} value={p.weightClass} onValue={v => setPersonal('weightClass', v)} />}
                 <ChoiceGroup
                   label={t('athleteForm.fields.dominantSide', 'Dominant side')}
                   optionalLabel={optional}
@@ -643,8 +752,11 @@ function AthleteFormPage() {
 
             {key === 'work' && (
               <>
-                <TextField label={t('athleteForm.fields.job', 'Job')} optionalLabel={optional} hint={t('athleteForm.hints.job', 'What you do, e.g. student, accountant.')} autoFocus value={p.job} onValue={v => setPersonal('job', v)} />
-                <TextField label={t('athleteForm.fields.jobHours', 'Working hours')} suffix={t('athleteForm.units.hPerWeek', 'h/week')} optionalLabel={optional} error={err('jobHours')} type="number" inputMode="decimal" min={0} max={100} value={p.jobHours} onValue={v => setPersonal('jobHours', v)} />
+                <SelectField label={t('athleteForm.fields.job', 'Job')} optionalLabel={optional} value={p.job} onValue={v => setPersonal('job', v)} options={listOptions(JOBS, 'jobs')} />
+                {p.job === 'Other' && (
+                  <TextField label={t('athleteForm.fields.jobOther', 'What you do')} optionalLabel={optional} value={p.jobOther} onValue={v => setPersonal('jobOther', v)} />
+                )}
+                <SelectField label={t('athleteForm.fields.jobHours', 'Working hours')} optionalLabel={optional} value={p.jobHours} onValue={v => setPersonal('jobHours', v)} options={JOB_HOURS.map(v => ({ value: v, label: `${v} ${hPerWeek}` }))} />
                 <DayPicker
                   label={t('athleteForm.fields.jobDays', 'Working days')}
                   optionalLabel={optional}
@@ -657,8 +769,8 @@ function AthleteFormPage() {
 
             {key === 'training' && (
               <>
-                <TextField label={t('athleteForm.fields.trainingHours', 'Current training volume')} suffix={t('athleteForm.units.hPerWeek', 'h/week')} optionalLabel={optional} error={err('trainingHours')} autoFocus type="number" inputMode="decimal" min={0} max={100} value={p.trainingHours} onValue={v => setPersonal('trainingHours', v)} />
-                <TextField label={t('athleteForm.fields.trainingLocations', 'Where you train')} optionalLabel={optional} hint={t('athleteForm.hints.trainingLocations', 'Clubs, gyms or cities.')} value={p.trainingLocations} onValue={v => setPersonal('trainingLocations', v)} />
+                <SelectField label={t('athleteForm.fields.trainingHours', 'Current training volume')} optionalLabel={optional} value={p.trainingHours} onValue={v => setPersonal('trainingHours', v)} options={TRAINING_VOLUMES.map(v => ({ value: v, label: volumeLabel(v) }))} />
+                <SelectField label={t('athleteForm.fields.trainingLocations', 'Where you train')} optionalLabel={optional} value={p.trainingLocations} onValue={v => setPersonal('trainingLocations', v)} options={TRAINING_PLACES.map(v => ({ value: v, label: placeLabel(v) }))} />
                 <SectionLabel>{t('athleteForm.sections.travel', 'Upcoming travel')}</SectionLabel>
                 <div className="-mt-2 grid grid-cols-2 gap-4">
                   <TextField label={t('athleteForm.fields.travelDate', 'Date')} optionalLabel={optional} error={err('travelDate')} type="date" required={false} min={TODAY} value={p.travelDate} onValue={v => setPersonal('travelDate', v)} />
@@ -691,16 +803,14 @@ function AthleteFormPage() {
                           { value: 'Healed', label: t('athleteForm.injuryStatus.healed', 'Healed') },
                         ]}
                       />
-                      <SelectField label={t('athleteForm.fields.injuryType', 'Injury type')} error={e('type')} value={inj.type} onValue={v => set('type', v)}>
-                        {INJURY_TYPES.map(type => <option key={type} value={type}>{t(`athleteForm.injuryTypes.${type}`, type)}</option>)}
-                      </SelectField>
+                      <SelectField label={t('athleteForm.fields.injuryType', 'Injury type')} error={e('type')} value={inj.type} onValue={v => set('type', v)} options={INJURY_TYPES.map(type => ({ value: type, label: t(`athleteForm.injuryTypes.${type}`, type) }))} />
                       {inj.type === 'Other (describe)' && (
                         <TextField label={t('athleteForm.fields.injuryTypeOther', 'Describe the injury')} error={e('typeOther')} value={inj.typeOther} onValue={v => set('typeOther', v)} />
                       )}
                       <TextField label={t('athleteForm.fields.bodyPart', 'Injured body part')} hint={t('athleteForm.hints.bodyPart', 'What exactly was injured, e.g. left knee ACL.')} error={e('bodyPart')} value={inj.bodyPart} onValue={v => set('bodyPart', v)} />
                       <TextField label={t('athleteForm.fields.cause', 'How it happened')} optionalLabel={optional} value={inj.cause} onValue={v => set('cause', v)} />
-                      <Scale label={t('athleteForm.fields.painRest', 'Pain level while resting')} optionalLabel={optional} value={inj.painRest} onValue={v => set('painRest', v)} />
-                      <Scale label={t('athleteForm.fields.painUse', 'Pain level while in use')} optionalLabel={optional} value={inj.painUse} onValue={v => set('painUse', v)} />
+                      <Scale label={t('athleteForm.fields.painRest', 'Pain level while resting')} optionalLabel={optional} higherIsWorse low={painLow} high={painHigh} value={inj.painRest} onValue={v => set('painRest', v)} />
+                      <Scale label={t('athleteForm.fields.painUse', 'Pain level while in use')} optionalLabel={optional} higherIsWorse low={painLow} high={painHigh} value={inj.painUse} onValue={v => set('painUse', v)} />
                       <TextField label={t('athleteForm.fields.injuredOn', 'Injured when')} optionalLabel={optional} error={e('injuredOn')} type="date" max={TODAY} value={inj.injuredOn} onValue={v => set('injuredOn', v)} />
                       {inj.status === 'Healed' && (
                         <>
@@ -781,7 +891,7 @@ function AthleteFormPage() {
                         <TextField label={t('athleteForm.fields.matches', 'Matches')} optionalLabel={optional} error={e('matches')} type="number" inputMode="numeric" min={0} max={500} value={c.matches} onValue={v => set('matches', v)} />
                       </div>
                       <TextField label={t('athleteForm.fields.competitionGoal', 'Your goal')} optionalLabel={optional} hint={t('athleteForm.hints.competitionGoal', 'Result, performance or other.')} value={c.goal} onValue={v => set('goal', v)} />
-                      <Scale label={t('athleteForm.fields.readiness', 'Readiness before the competition')} optionalLabel={optional} value={c.readiness} onValue={v => set('readiness', v)} />
+                      <Scale label={t('athleteForm.fields.readiness', 'Readiness before the competition')} optionalLabel={optional} low={t('athleteForm.scale.readinessLow', '1 = Not ready')} high={t('athleteForm.scale.readinessHigh', '10 = Fully ready')} value={c.readiness} onValue={v => set('readiness', v)} />
                       <TextField label={t('athleteForm.fields.injuryConcerns', 'Injury concerns')} optionalLabel={optional} value={c.injuryConcerns} onValue={v => set('injuryConcerns', v)} />
 
                       <SectionLabel hint={t('athleteForm.hints.results', 'Fill in once the competition is over.')}>
@@ -816,21 +926,21 @@ function AthleteFormPage() {
                 <ReviewCard title={stepTitles.about} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('about')}>
                   <ReviewRow label={t('athleteForm.fields.name', 'Full name')} value={p.name} />
                   <ReviewRow label={t('athleteForm.fields.birthDate', 'Date of birth')} value={formatDate(p.birthDate)} />
-                  <ReviewRow label={t('athleteForm.fields.sport', 'Sport')} value={p.sport} />
+                  <ReviewRow label={t('athleteForm.fields.sport', 'Sport')} value={p.sport === 'Other' ? p.sportOther : p.sport && listLabel(SPORTS, 'sports', p.sport)} />
                   <ReviewRow label={t('athleteForm.fields.experience', 'Experience')} value={p.experience && `${p.experience} ${t('athleteForm.units.years', 'years')}`} />
                 </ReviewCard>
                 <ReviewCard title={stepTitles.body} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('body')}>
                   <ReviewRow label={t('athleteForm.fields.height', 'Height')} value={p.height && `${p.height} cm`} />
                   <ReviewRow label={t('athleteForm.fields.weight', 'Weight')} value={p.weight && `${p.weight} kg`} />
-                  <ReviewRow label={t('athleteForm.fields.weightClass', 'Weight class')} value={p.weightClass && `${p.weightClass} kg`} />
+                  <ReviewRow label={t('athleteForm.fields.weightClass', 'Weight class')} value={p.weightClass && (weightClasses(p.sport) ? classLabel(p.weightClass) : `${p.weightClass} kg`)} />
                   <ReviewRow label={t('athleteForm.fields.dominantSide', 'Dominant side')} value={p.dominantSide && t(`athleteForm.side.${p.dominantSide.toLowerCase()}`, p.dominantSide)} />
                 </ReviewCard>
                 <ReviewCard title={`${stepTitles.work} · ${stepTitles.training}`} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('work')}>
-                  <ReviewRow label={t('athleteForm.fields.job', 'Job')} value={p.job} />
-                  <ReviewRow label={t('athleteForm.fields.jobHours', 'Working hours')} value={p.jobHours && `${p.jobHours} ${t('athleteForm.units.hPerWeek', 'h/week')}`} />
+                  <ReviewRow label={t('athleteForm.fields.job', 'Job')} value={p.job === 'Other' ? p.jobOther : p.job && listLabel(JOBS, 'jobs', p.job)} />
+                  <ReviewRow label={t('athleteForm.fields.jobHours', 'Working hours')} value={p.jobHours && `${p.jobHours} ${hPerWeek}`} />
                   <ReviewRow label={t('athleteForm.fields.jobDays', 'Working days')} value={DAYS.filter(d => p.jobDays.includes(d)).map(d => t(`athleteForm.days.${d.toLowerCase()}`, d)).join(', ')} />
-                  <ReviewRow label={t('athleteForm.fields.trainingHours', 'Current training volume')} value={p.trainingHours && `${p.trainingHours} ${t('athleteForm.units.hPerWeek', 'h/week')}`} />
-                  <ReviewRow label={t('athleteForm.fields.trainingLocations', 'Where you train')} value={p.trainingLocations} />
+                  <ReviewRow label={t('athleteForm.fields.trainingHours', 'Current training volume')} value={p.trainingHours && volumeLabel(p.trainingHours)} />
+                  <ReviewRow label={t('athleteForm.fields.trainingLocations', 'Where you train')} value={p.trainingLocations && placeLabel(p.trainingLocations)} />
                   <ReviewRow label={t('athleteForm.sections.travel', 'Upcoming travel')} value={[formatDate(p.travelDate), p.travelDuration.trim()].filter(Boolean).join(', ')} />
                 </ReviewCard>
                 <ReviewCard title={stepTitles.injuries} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('injuries')}>
@@ -895,7 +1005,7 @@ function AthleteFormPage() {
             the primary is navy, hovering to indigo, faded until the step is
             complete (as Log In is until both fields are filled). Pinned to
             the bottom of the screen so they stay in reach on long steps. */}
-        <div className="fixed inset-x-0 bottom-0 z-20 bg-[#f8fafe]/90 px-5 pt-4 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md max-sm:bg-[#F3F2F6]/90 sm:px-10 sm:pt-5 sm:pb-4">
+        <div data-form-footer className="fixed inset-x-0 bottom-0 z-20 bg-[#f8fafe]/90 px-5 pt-4 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md max-sm:bg-[#F3F2F6]/90 sm:px-10 sm:pt-5 sm:pb-4">
         {/* Progress: a full-width bar along the footer's top edge. */}
         <div
           role="progressbar"
@@ -909,21 +1019,23 @@ function AthleteFormPage() {
         >
           <div className="h-full transition-[width] duration-300" style={{ width: `${progress}%`, backgroundColor: C.blue }} />
         </div>
-        {/* Back on the left, Voice in the middle, Continue on the right; the
-            empty cells keep Voice centred when Back is hidden. */}
-        <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3">
+        {/* Phones: one full-width row, Back and Continue sharing the space
+            beside Voice equally.
+            From `sm` up: Back on the left, Voice in the middle, Continue on
+            the right; the empty cells keep Voice centred when Back is hidden. */}
+        <div className="flex w-full items-center gap-3 sm:grid sm:grid-cols-[1fr_auto_1fr]">
           {step > 0 ? (
             <button
               type="button"
               onClick={back}
               disabled={status === 'sending'}
-              className="flex h-12 cursor-pointer items-center gap-1.5 justify-self-start rounded-full bg-[#F8FAFD] ps-4 pe-6 text-base font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-12 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 justify-self-start rounded-full bg-[#F8FAFD] px-4 sm:ps-4 sm:pe-6 text-base font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8] disabled:cursor-not-allowed disabled:opacity-50"
               style={{ color: C.navy }}
             >
               <ChevronLeft className="size-4" />
               {t('athleteForm.back', 'Back')}
             </button>
-          ) : <span />}
+          ) : <span className="max-sm:hidden" />}
           {key !== 'review' ? (
             <button
               type="button"
@@ -936,11 +1048,11 @@ function AthleteFormPage() {
               <Mic className="size-5" />
               <span className="max-sm:hidden">{t('athleteForm.voice.short', 'Voice')}</span>
             </button>
-          ) : <span />}
+          ) : <span className="max-sm:hidden" />}
           <button
             type="submit"
             disabled={status === 'sending'}
-            className={`flex h-12 w-full cursor-pointer items-center justify-center gap-2 justify-self-end rounded-full bg-[#070233] px-8 sm:w-auto sm:min-w-[220px] text-base font-medium text-white transition-[background-color,opacity] hover:bg-[#170486] disabled:cursor-wait ${hasErrors && status !== 'sending' ? 'opacity-40' : 'opacity-100'}`}
+            className={`flex h-12 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 justify-self-end rounded-full bg-[#070233] px-4 sm:w-auto sm:px-8 sm:min-w-[220px] text-base font-medium text-white transition-[background-color,opacity] hover:bg-[#170486] disabled:cursor-wait ${hasErrors && status !== 'sending' ? 'opacity-40' : 'opacity-100'}`}
           >
             {status === 'sending'
               ? <><Loader2 className="size-4 animate-spin" />{t('athleteForm.sending', 'Sending…')}</>
@@ -1227,21 +1339,25 @@ function VoiceRecorder({ step, example, current, onClose, onFilled }: {
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-hint`}
-        className="relative flex max-h-[94dvh] w-full flex-col items-center overflow-y-auto rounded-t-[28px] px-6 pt-14 pb-[max(24px,env(safe-area-inset-bottom))] text-center shadow-[0_24px_64px_rgba(7,2,51,0.25)] sm:max-w-[460px] sm:rounded-[28px] sm:px-10 sm:pb-8"
+        // Phones: the whole screen. From `sm` up: a centred card.
+        className="relative flex h-dvh w-full flex-col items-center overflow-y-auto px-6 pt-[max(64px,calc(env(safe-area-inset-top)+56px))] pb-[max(24px,env(safe-area-inset-bottom))] text-center sm:h-auto sm:max-h-[94dvh] sm:max-w-[460px] sm:rounded-[28px] sm:px-10 sm:pt-14 sm:pb-8 sm:shadow-[0_24px_64px_rgba(7,2,51,0.25)]"
         style={{ background: 'radial-gradient(120% 70% at 50% 52%, #ffe3d8 0%, #fff4ef 45%, #fffaf8 100%)' }}
         initial={reduce ? false : { opacity: 0, y: 40 }}
         animate={{ opacity: 1, y: 0 }}
         exit={reduce ? { opacity: 0 } : { opacity: 0, y: 40 }}
         transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
       >
+        {/* The product's close button: on phones its full-screen views' pale
+            disc (SidePanelClose), from `sm` up its dialogs' bare cross that
+            gets a ground on hover (ModalClose). */}
         <button
           type="button"
           onClick={() => closeRef.current()}
           aria-label={t('athleteForm.voice.close', 'Close')}
-          className="absolute start-4 top-4 flex size-10 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[#070233]/5"
+          className="absolute end-4 top-[max(16px,calc(env(safe-area-inset-top)+8px))] flex size-10 cursor-pointer items-center justify-center rounded-full bg-[#f4f5fa] transition-colors active:bg-[#e9eaf2] sm:end-5 sm:top-5 sm:size-9 sm:bg-transparent sm:hover:bg-[#070233]/5"
           style={{ color: C.navy }}
         >
-          <X className="size-6" />
+          <X className="size-5 sm:size-6" />
         </button>
 
         <h2 id={`${id}-title`} className="text-[24px] leading-tight font-bold sm:text-[26px]" style={{ color: C.navy }}>
@@ -1253,7 +1369,7 @@ function VoiceRecorder({ step, example, current, onClose, onFilled }: {
         </p>
 
         {/* The microphone, glowing with their voice. */}
-        <div className="relative mt-6 flex size-[260px] items-center justify-center" aria-hidden="true">
+        <div className="relative mt-6 flex size-[260px] shrink-0 items-center justify-center max-sm:mt-auto" aria-hidden="true">
           {[1, 0.78, 0.58].map((size, i) => (
             <motion.span
               key={size}
@@ -1342,7 +1458,7 @@ function VoiceRecorder({ step, example, current, onClose, onFilled }: {
               )}
         </div>
 
-        <p className="mt-4 max-w-[340px] text-[11px] leading-snug" style={{ color: MUTED }}>
+        <p className="mt-4 max-w-[340px] text-[11px] leading-snug max-sm:mt-auto max-sm:pt-4" style={{ color: MUTED }}>
           {t('athleteForm.voice.privacy', 'Your recording is processed by an AI service (OpenAI) to fill in this step. Nothing is saved until you submit the form.')}
         </p>
       </motion.div>
@@ -1456,6 +1572,54 @@ function SplitShell({ heading, intro, centered = false, children }: { heading?: 
   )
 }
 
+// Phones open on this: the product's hero banner, upright, under a navy veil, the
+// mark at the top, the title centred on the screen, and Start at the bottom.
+function WelcomeScreen({ heading, intro, start, note, onStart }: { heading: ReactNode, intro: string, start: string, note: string, onStart: () => void }) {
+  const reduce = useReducedMotion()
+  const rise = (delay: number) => (reduce
+    ? {}
+    : { initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.5, delay, ease: [0.22, 1, 0.36, 1] as const } })
+  return (
+    <div
+      className="relative flex min-h-dvh w-full flex-col overflow-hidden bg-[#070233] px-6 pt-[max(32px,calc(env(safe-area-inset-top)+20px))] pb-[max(24px,env(safe-area-inset-bottom))] text-white"
+      style={{ fontFamily: '\'Montserrat\', ui-sans-serif, system-ui, sans-serif' }}
+    >
+      <img alt="" src={IMAGES.auth.welcomeBg} className="absolute inset-0 size-full object-cover" />
+      {/* A light veil: a touch darker at the top for the mark, and at the
+          bottom so the note under Start reads on the pink. */}
+      <span aria-hidden="true" className="absolute inset-0 bg-[linear-gradient(to_bottom,rgba(7,2,51,0.35)_0%,rgba(7,2,51,0.1)_40%,rgba(7,2,51,0.1)_70%,rgba(7,2,51,0.45)_100%)]" />
+
+      <div className="relative flex flex-1 flex-col">
+        <motion.a href="/" aria-label="Monetiseur" className="block self-center" {...rise(0)}>
+          <span className="block aspect-[174/14] h-4" style={{ backgroundColor: C.red, WebkitMask: LOGO_MASK, mask: LOGO_MASK }} />
+        </motion.a>
+
+        {/* The title and intro, centred in the space between the mark and Start. */}
+        <div className="flex flex-1 flex-col justify-center py-10">
+        <motion.h1 className="text-center text-[min(44px,calc((100vw-48px)/7.6))] leading-[0.95] [text-shadow:0_2px_24px_rgba(7,2,51,0.6)] font-bold tracking-[-0.01em] uppercase" style={DISPLAY_FONT} {...rise(0.1)}>
+          {heading}
+        </motion.h1>
+        <motion.p className="mx-auto mt-5 max-w-[320px] text-center text-[16px] leading-relaxed text-white/90 [text-shadow:0_1px_12px_rgba(7,2,51,0.8)]" {...rise(0.2)}>
+          {intro}
+        </motion.p>
+        </div>
+
+        <motion.div {...rise(0.3)}>
+          <button
+            type="button"
+            onClick={onStart}
+            className="flex h-14 w-full cursor-pointer items-center justify-center rounded-full bg-white px-8 text-base font-semibold transition-colors active:bg-white/85"
+            style={{ color: C.navy }}
+          >
+            {start}
+          </button>
+          <p className="mx-auto mt-4 max-w-[300px] text-center text-[13px] leading-snug text-white/70">{note}</p>
+        </motion.div>
+      </div>
+    </div>
+  )
+}
+
 // ── Repeating entries (injuries, goals, competitions) ─────────────────
 // Each entry is a content card: 10px corners, the navy hairline, no shadow.
 
@@ -1497,8 +1661,8 @@ function EntryList<T>({ items, render, title, onAdd, onRemove, addLabel, emptyLa
         <button
           type="button"
           onClick={onAdd}
-          className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#F8FAFD] px-6 text-[15px] font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8]"
-          style={{ color: C.navy }}
+          className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#2F9BFF]/10 px-6 text-[15px] font-semibold transition-colors hover:bg-[#2F9BFF]/[0.16]"
+          style={{ color: C.blue }}
         >
           <Plus className="size-4" />
           {addLabel}
@@ -1568,15 +1732,28 @@ function describedBy(id: string, { error, hint, optionalLabel }: Omit<FieldMeta,
 
 function TextField({ label, error, hint, optionalLabel, suffix, onValue, ...props }: FieldMeta & { suffix?: string, onValue: (v: string) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'>) {
   const id = useId()
-  // A date field reads "empty" off :invalid, which needs `required`; an
-  // optional date still gets it for styling, while the form uses noValidate
-  // and checks dates itself.
-  const required = props.type === 'date' ? true : props.required
+  // Dates get the app's own calendar rather than the browser's.
+  if (props.type === 'date') {
+    return (
+      <div>
+        <DateField
+          label={label}
+          error={error}
+          describedBy={describedBy(id, { error, hint, optionalLabel })}
+          value={String(props.value ?? '')}
+          onValue={onValue}
+          min={typeof props.min === 'string' ? props.min : undefined}
+          max={typeof props.max === 'string' ? props.max : undefined}
+        />
+        <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
+      </div>
+    )
+  }
   return (
     <div>
       <div className="mtm-field">
         <label htmlFor={id}>{label}</label>
-        <input id={id} placeholder=" " aria-invalid={Boolean(error)} aria-describedby={describedBy(id, { error, hint, optionalLabel })} {...props} required={required} onChange={e => onValue(e.target.value)} />
+        <input id={id} placeholder=" " aria-invalid={Boolean(error)} aria-describedby={describedBy(id, { error, hint, optionalLabel })} {...props} onChange={e => onValue(e.target.value)} />
         {suffix && <span className="mtm-field-suffix" aria-hidden="true">{suffix}</span>}
       </div>
       <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
@@ -1597,17 +1774,11 @@ function AreaField({ label, error, hint, optionalLabel, onValue, ...props }: Fie
   )
 }
 
-function SelectField({ label, error, hint, optionalLabel, onValue, children, ...props }: FieldMeta & { onValue: (v: string) => void, children: ReactNode } & Omit<SelectHTMLAttributes<HTMLSelectElement>, 'onChange'>) {
+function SelectField({ label, error, hint, optionalLabel, value, onValue, options }: FieldMeta & { value: string, onValue: (v: string) => void, options: { value: string, label: string }[] }) {
   const id = useId()
   return (
     <div>
-      <div className="mtm-field">
-        <label htmlFor={id}>{label}</label>
-        <select id={id} aria-invalid={Boolean(error)} aria-describedby={describedBy(id, { error, hint, optionalLabel })} {...props} onChange={e => onValue(e.target.value)}>
-          <option value="" disabled>{label}</option>
-          {children}
-        </select>
-      </div>
+      <SelectPicker label={label} error={error} describedBy={describedBy(id, { error, hint, optionalLabel })} value={value} onValue={onValue} options={options} />
       <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
     </div>
   )
@@ -1658,9 +1829,12 @@ function ChoiceGroup({ label, error, optionalLabel, value, onValue, options, col
         {options.map((opt) => {
           const selected = value === opt.value
           return (
-            <button key={opt.value} type="button" role="radio" aria-checked={selected} onClick={() => onValue(opt.value)} className={`${TILE_BASE} h-[53px] rounded-[8px] px-3 ${tileState(selected, Boolean(error))}`}>
-              {opt.label}
-              {selected && <Check className="size-4 shrink-0" />}
+            <button key={opt.value} type="button" role="radio" aria-checked={selected} onClick={() => onValue(opt.value)} className={`${TILE_BASE} h-[53px] justify-start rounded-[8px] px-4 text-start ${tileState(selected, Boolean(error))}`}>
+              {/* A round mark, as one choice of several: empty until picked. */}
+              <span aria-hidden="true" className={`flex size-[18px] shrink-0 items-center justify-center rounded-full border ${selected ? 'border-[#ff5a36] bg-[#ff5a36] text-white' : 'border-[rgba(7,2,51,0.3)] bg-white'}`}>
+                {selected && <Check className="size-3" strokeWidth={3} />}
+              </span>
+              <span className="min-w-0 truncate">{opt.label}</span>
             </button>
           )
         })}
@@ -1670,7 +1844,7 @@ function ChoiceGroup({ label, error, optionalLabel, value, onValue, options, col
   )
 }
 
-// Several choices from a list, as checkable option tiles.
+// Several choices from a list, as checkable option tiles, one per row.
 function MultiChoice({ label, optionalLabel, options, value, onValue }: {
   label: string
   optionalLabel?: string
@@ -1682,7 +1856,7 @@ function MultiChoice({ label, optionalLabel, options, value, onValue }: {
   return (
     <div role="group" aria-labelledby={`${id}-label`}>
       <GroupLabel id={`${id}-label`} label={label} optionalLabel={optionalLabel} />
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3">
         {options.map((opt) => {
           const selected = value.includes(opt)
           return (
@@ -1694,7 +1868,7 @@ function MultiChoice({ label, optionalLabel, options, value, onValue }: {
               onClick={() => onValue(selected ? value.filter(x => x !== opt) : [...value, opt])}
               className={`${TILE_BASE} h-[53px] justify-start rounded-[8px] px-4 text-start ${tileState(selected)}`}
             >
-              <span className={`flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border ${selected ? 'border-[#ff5a36] bg-[#ff5a36] text-white' : 'border-[rgba(7,2,51,0.3)] bg-white'}`}>
+              <span aria-hidden="true" className={`flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border ${selected ? 'border-[#ff5a36] bg-[#ff5a36] text-white' : 'border-[rgba(7,2,51,0.3)] bg-white'}`}>
                 {selected && <Check className="size-3" strokeWidth={3} />}
               </span>
               {opt}
@@ -1738,18 +1912,96 @@ function DayPicker({ label, optionalLabel, value, onValue, dayLabel }: {
   )
 }
 
-// A 1–10 rating (pain, readiness). Clicking the chosen value again clears it.
-function Scale({ label, optionalLabel, value, onValue }: {
+// A 1–10 rating (pain, readiness), as the product's daily report draws one
+// (Monetiseur Talent Management: components/recovery/DailyReportForm.tsx,
+// ScaleInput): the label with the value read out beside it, and
+// - phones: a gradient track with a thumb to drag, red always at the worse
+//   end, and the two ends' meanings under it;
+// - computers: a row of number buttons, the chosen one blue.
+// Optional, so the chosen value can be taken back: Clear on a phone,
+// clicking it again on a computer.
+const SCALE_THUMB_PX = 20
+
+function scaleGradient(higherIsWorse: boolean) {
+  const stops = higherIsWorse
+    ? '#10b981 0%, #f59e0b 50%, #ef4444 100%'
+    : '#ef4444 0%, #f59e0b 50%, #10b981 100%'
+  return `linear-gradient(90deg, ${stops})`
+}
+
+function Scale({ label, optionalLabel, value, onValue, low, high, higherIsWorse = false }: {
   label: string
   optionalLabel?: string
   value: number | null
   onValue: (v: number | null) => void
+  /** What 1 and 10 mean, e.g. "1 = None" / "10 = Extreme". */
+  low: string
+  high: string
+  /** True when 10 is the bad end (pain), so the track runs green → red. */
+  higherIsWorse?: boolean
 }) {
+  const { t } = useTranslation()
   const id = useId()
+  const answered = value !== null
+  const pct = answered ? ((value - 1) / 9) * 100 : 0
+  // Nudged inward so the thumb stays wholly on the track at both ends.
+  const thumbLeft = `calc(${pct}% + ${(0.5 - pct / 100) * SCALE_THUMB_PX}px)`
+
   return (
-    <div role="radiogroup" aria-labelledby={`${id}-label`}>
-      <GroupLabel id={`${id}-label`} label={label} optionalLabel={optionalLabel} />
-      <div className="grid grid-cols-10 gap-1">
+    <div>
+      <div className="mb-1.5 flex items-baseline justify-between gap-3 px-1">
+        <span id={`${id}-label`} className="text-[14px] font-semibold" style={{ color: C.navy }}>
+          {label}
+          {optionalLabel && <span className="ms-1.5 text-[12px] font-normal" style={{ ...SUPPORT_FONT, color: MUTED }}>· {optionalLabel}</span>}
+        </span>
+        <span className="flex shrink-0 items-baseline gap-2 sm:hidden">
+          {answered && (
+            <button type="button" onClick={() => onValue(null)} className="cursor-pointer text-[12px] font-medium underline-offset-2 hover:underline" style={{ color: MUTED }}>
+              {t('athleteForm.picker.clear', 'Clear')}
+            </button>
+          )}
+          <span className="text-[14px] font-bold tabular-nums" style={{ color: C.navy }}>{value ?? '–'}/10</span>
+        </span>
+      </div>
+
+      {/* Phones: drag the thumb along the gradient. */}
+      <div className="sm:hidden">
+        <div className="relative flex h-10 items-center">
+          <div className="h-2 w-full rounded-full" style={{ background: scaleGradient(higherIsWorse) }} />
+          {/* Always drawn so there is a thumb to grab; faded while unanswered,
+              so resting at 1 doesn't read as an answer of 1. */}
+          <span
+            className={`pointer-events-none absolute top-1/2 size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_1px_4px_rgba(7,2,51,0.35)] ${answered ? '' : 'opacity-30'}`}
+            style={{ left: thumbLeft, backgroundColor: C.navy }}
+          />
+          {/* The real control, transparent over the drawn track: dragging,
+              arrow keys and the slider role come from the native input. */}
+          <input
+            type="range"
+            min={1}
+            max={10}
+            step={1}
+            value={value ?? 1}
+            aria-labelledby={`${id}-label`}
+            aria-valuetext={answered ? `${value}/10` : t('athleteForm.notAnswered', 'Not answered')}
+            onChange={e => onValue(Number(e.target.value))}
+            // A tap at 1 on an unanswered track changes nothing, so no change
+            // event fires: record the tapped value here.
+            onClick={(e) => {
+              if (!answered)
+                onValue(Number(e.currentTarget.value))
+            }}
+            className="absolute inset-0 size-full cursor-pointer opacity-0"
+          />
+        </div>
+        <div className="flex justify-between gap-2 px-0.5 text-[12px]" style={{ ...SUPPORT_FONT, color: MUTED }}>
+          <span>{low}</span>
+          <span className="text-end">{high}</span>
+        </div>
+      </div>
+
+      {/* Computers: the row of buttons, precise enough for a pointer. */}
+      <div role="radiogroup" aria-labelledby={`${id}-label`} className="flex gap-1 max-sm:hidden">
         {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => {
           const selected = value === n
           return (
@@ -1760,17 +2012,15 @@ function Scale({ label, optionalLabel, value, onValue }: {
               aria-checked={selected}
               aria-label={`${n} / 10`}
               onClick={() => onValue(selected ? null : n)}
-              className={`${TILE_BASE} h-11 rounded-[8px] px-0 ${tileState(selected)}`}
+              className={`flex h-[38px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-[8px] border text-[13px] font-medium transition-colors ${selected ? 'text-white' : 'border-[#e5e7eb] bg-white hover:border-[#2F9BFF]/50'}`}
+              style={selected ? { borderColor: C.blue, backgroundColor: C.blue } : { color: C.navy }}
             >
               {n}
             </button>
           )
         })}
       </div>
-      <div className="mt-1 flex justify-between px-1 text-[11px]" style={{ ...SUPPORT_FONT, color: MUTED }}>
-        <span>1 · low</span>
-        <span>10 · high</span>
-      </div>
+      <p className="mt-1 px-1 text-[12px] max-sm:hidden" style={{ ...SUPPORT_FONT, color: MUTED }}>{low}, {high}</p>
     </div>
   )
 }
