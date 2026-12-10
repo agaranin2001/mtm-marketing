@@ -1,4 +1,4 @@
-import type { CSSProperties, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from 'react'
+import type { ComponentProps, CSSProperties, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronLeft, Loader2, Mic, Plus, Square, Trash2, X } from 'lucide-react'
@@ -58,7 +58,8 @@ interface Personal {
   jobHours: string // one of JOB_HOURS (hours per week)
   jobDays: string[] // which days in a week
   trainingHours: string // weekly volume, one of TRAINING_VOLUMES (hours)
-  trainingLocations: string // one of TRAINING_PLACES
+  trainingLocations: string[] // any of TRAINING_PLACES; 'Other' → trainingPlaceOther
+  trainingPlaceOther: string
   travelDate: string // upcoming traveling: date…
   travelDuration: string // …and how long
 }
@@ -106,11 +107,6 @@ interface Competition {
   durationDays: string
   matches: string
   goal: string
-  outcome: string
-  readiness: number | null
-  injuryConcerns: string
-  workedWell: string
-  needsImproving: string
   recoveryDays: string
 }
 
@@ -129,13 +125,14 @@ const EMPTY_PERSONAL: Personal = {
   jobHours: '',
   jobDays: [],
   trainingHours: '',
-  trainingLocations: '',
+  trainingLocations: [],
+  trainingPlaceOther: '',
   travelDate: '',
   travelDuration: '',
 }
 const newInjury = (): Injury => ({ status: '', type: '', typeOther: '', bodyPart: '', cause: '', painRest: null, painUse: null, injuredOn: '', recoveredOn: '', recoveredHow: '', recurring: '', recurredOn: '', recurrence: '' })
 const newGoal = (): Goal => ({ status: 'Active', description: '', achieveBy: '' })
-const newCompetition = (): Competition => ({ name: '', date: '', location: '', durationDays: '', matches: '', goal: '', outcome: '', readiness: null, injuryConcerns: '', workedWell: '', needsImproving: '', recoveryDays: '' })
+const newCompetition = (): Competition => ({ name: '', date: '', location: '', durationDays: '', matches: '', goal: '', recoveryDays: '' })
 
 const MAX_ENTRIES = 20
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const
@@ -252,7 +249,7 @@ function AthleteFormPage() {
       case 'about': return pick('name', 'birthDate', 'sport', 'sportOther', 'experience')
       case 'body': return pick('height', 'weight', 'weightClass', 'dominantSide')
       case 'work': return pick('job', 'jobOther', 'jobHours', 'jobDays')
-      case 'training': return pick('trainingHours', 'trainingLocations', 'travelDate', 'travelDuration')
+      case 'training': return pick('trainingHours', 'trainingLocations', 'trainingPlaceOther', 'travelDate', 'travelDuration')
       case 'injuries': return { entries: injuries.filter(i => JSON.stringify(i) !== JSON.stringify(newInjury())) }
       case 'goals': return { entries: goals.filter(g => JSON.stringify(g) !== JSON.stringify(newGoal())) }
       case 'competitions': return { entries: competitions.filter(c => JSON.stringify(c) !== JSON.stringify(newCompetition())) }
@@ -288,7 +285,7 @@ function AthleteFormPage() {
 
     if (stepKey === 'about' || stepKey === 'body' || stepKey === 'work' || stepKey === 'training') {
       const next: Partial<Personal> = {}
-      const text = ['name', 'sportOther', 'jobOther', 'travelDuration'] as const
+      const text = ['name', 'sportOther', 'jobOther', 'trainingPlaceOther', 'travelDuration'] as const
       const numbers = ['experience', 'height', 'weight'] as const
       for (const k of text) { const v = str(fields[k]); if (v) next[k] = v }
       for (const k of numbers) { const v = num(fields[k]); if (v) next[k] = v }
@@ -312,8 +309,8 @@ function AthleteFormPage() {
       }
       const volume = oneOf(fields.trainingHours, TRAINING_VOLUMES)
       if (volume) next.trainingHours = volume
-      const place = oneOf(fields.trainingLocations, TRAINING_PLACES)
-      if (place) next.trainingLocations = place
+      const places = someOf(fields.trainingLocations, TRAINING_PLACES)
+      if (places.length) next.trainingLocations = places
       const side = oneOf(fields.dominantSide, ['Right', 'Left', 'Both'] as const)
       if (side) next.dominantSide = side
       const days = someOf(fields.jobDays, DAYS)
@@ -373,11 +370,6 @@ function AthleteFormPage() {
         durationDays: num(e.durationDays),
         matches: num(e.matches),
         goal: str(e.goal),
-        outcome: str(e.outcome),
-        readiness: rating(e.readiness),
-        injuryConcerns: str(e.injuryConcerns),
-        workedWell: str(e.workedWell),
-        needsImproving: str(e.needsImproving),
         recoveryDays: num(e.recoveryDays),
       }))
       filled = added.length
@@ -521,6 +513,8 @@ function AthleteFormPage() {
         sport: p.sport === 'Other' ? p.sportOther.trim() : p.sport,
         job: p.job === 'Other' ? (p.jobOther.trim() || 'Other') : p.job,
         jobDays: DAYS.filter(d => p.jobDays.includes(d)).join(', '),
+        trainingLocations: TRAINING_PLACES.filter(x => p.trainingLocations.includes(x)).join(', '),
+        trainingPlaceOther: p.trainingLocations.includes('Other') ? p.trainingPlaceOther.trim() : '',
       },
       injuries: injuries.map(inj => ({
         ...inj,
@@ -584,7 +578,7 @@ function AthleteFormPage() {
     work: t('athleteForm.intros.work', 'If you have a job or study alongside your sport, tell us about it. Skip this step if not.'),
     injuries: t('athleteForm.intros.injuries', 'Add current injuries and past ones that still matter. If you have none, just continue.'),
     goals: t('athleteForm.intros.goals', 'What do you want to achieve? Add as many goals as you like.'),
-    competitions: t('athleteForm.intros.competitions', 'Add upcoming competitions, and recent ones you want to analyse with your coach.'),
+    competitions: t('athleteForm.intros.competitions', 'Add the competitions you have coming up.'),
     contact: t('athleteForm.intros.contact', 'Your coach and the Monetiseur team will use these to get in touch.'),
   }
 
@@ -770,7 +764,10 @@ function AthleteFormPage() {
             {key === 'training' && (
               <>
                 <SelectField label={t('athleteForm.fields.trainingHours', 'Current training volume')} optionalLabel={optional} value={p.trainingHours} onValue={v => setPersonal('trainingHours', v)} options={TRAINING_VOLUMES.map(v => ({ value: v, label: volumeLabel(v) }))} />
-                <SelectField label={t('athleteForm.fields.trainingLocations', 'Where you train')} optionalLabel={optional} value={p.trainingLocations} onValue={v => setPersonal('trainingLocations', v)} options={TRAINING_PLACES.map(v => ({ value: v, label: placeLabel(v) }))} />
+                <SelectField multiple label={t('athleteForm.fields.trainingLocations', 'Where you train')} optionalLabel={optional} hint={t('athleteForm.hints.trainingLocations', 'Pick all that apply.')} value={p.trainingLocations} onValue={v => setPersonal('trainingLocations', v)} options={TRAINING_PLACES.map(v => ({ value: v, label: placeLabel(v) }))} />
+                {p.trainingLocations.includes('Other') && (
+                  <TextField label={t('athleteForm.fields.trainingPlaceOther', 'Other place')} optionalLabel={optional} hint={t('athleteForm.hints.trainingPlaceOther', 'e.g. swimming pool, ice rink.')} value={p.trainingPlaceOther} onValue={v => setPersonal('trainingPlaceOther', v)} />
+                )}
                 <SectionLabel>{t('athleteForm.sections.travel', 'Upcoming travel')}</SectionLabel>
                 <div className="-mt-2 grid grid-cols-2 gap-4">
                   <TextField label={t('athleteForm.fields.travelDate', 'Date')} optionalLabel={optional} error={err('travelDate')} type="date" required={false} min={TODAY} value={p.travelDate} onValue={v => setPersonal('travelDate', v)} />
@@ -891,15 +888,6 @@ function AthleteFormPage() {
                         <TextField label={t('athleteForm.fields.matches', 'Matches')} optionalLabel={optional} error={e('matches')} type="number" inputMode="numeric" min={0} max={500} value={c.matches} onValue={v => set('matches', v)} />
                       </div>
                       <TextField label={t('athleteForm.fields.competitionGoal', 'Your goal')} optionalLabel={optional} hint={t('athleteForm.hints.competitionGoal', 'Result, performance or other.')} value={c.goal} onValue={v => set('goal', v)} />
-                      <Scale label={t('athleteForm.fields.readiness', 'Readiness before the competition')} optionalLabel={optional} low={t('athleteForm.scale.readinessLow', '1 = Not ready')} high={t('athleteForm.scale.readinessHigh', '10 = Fully ready')} value={c.readiness} onValue={v => set('readiness', v)} />
-                      <TextField label={t('athleteForm.fields.injuryConcerns', 'Injury concerns')} optionalLabel={optional} value={c.injuryConcerns} onValue={v => set('injuryConcerns', v)} />
-
-                      <SectionLabel hint={t('athleteForm.hints.results', 'Fill in once the competition is over.')}>
-                        {t('athleteForm.sections.results', 'Results analysis')}
-                      </SectionLabel>
-                      <TextField label={t('athleteForm.fields.outcome', 'Outcome')} optionalLabel={optional} value={c.outcome} onValue={v => set('outcome', v)} />
-                      <AreaField label={t('athleteForm.fields.workedWell', 'What worked well')} optionalLabel={optional} maxLength={1000} value={c.workedWell} onValue={v => set('workedWell', v)} />
-                      <AreaField label={t('athleteForm.fields.needsImproving', 'What needs improving')} optionalLabel={optional} maxLength={1000} value={c.needsImproving} onValue={v => set('needsImproving', v)} />
                       <TextField label={t('athleteForm.fields.recoveryDays', 'Recovery days required')} suffix={t('athleteForm.units.days', 'days')} optionalLabel={optional} error={e('recoveryDays')} type="number" inputMode="numeric" min={0} max={365} value={c.recoveryDays} onValue={v => set('recoveryDays', v)} />
                     </>
                   )
@@ -940,7 +928,7 @@ function AthleteFormPage() {
                   <ReviewRow label={t('athleteForm.fields.jobHours', 'Working hours')} value={p.jobHours && `${p.jobHours} ${hPerWeek}`} />
                   <ReviewRow label={t('athleteForm.fields.jobDays', 'Working days')} value={DAYS.filter(d => p.jobDays.includes(d)).map(d => t(`athleteForm.days.${d.toLowerCase()}`, d)).join(', ')} />
                   <ReviewRow label={t('athleteForm.fields.trainingHours', 'Current training volume')} value={p.trainingHours && volumeLabel(p.trainingHours)} />
-                  <ReviewRow label={t('athleteForm.fields.trainingLocations', 'Where you train')} value={p.trainingLocations && placeLabel(p.trainingLocations)} />
+                  <ReviewRow label={t('athleteForm.fields.trainingLocations', 'Where you train')} value={TRAINING_PLACES.filter(x => p.trainingLocations.includes(x)).map(x => (x === 'Other' && p.trainingPlaceOther.trim()) || placeLabel(x)).join(', ')} />
                   <ReviewRow label={t('athleteForm.sections.travel', 'Upcoming travel')} value={[formatDate(p.travelDate), p.travelDuration.trim()].filter(Boolean).join(', ')} />
                 </ReviewCard>
                 <ReviewCard title={stepTitles.injuries} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('injuries')}>
@@ -1089,7 +1077,7 @@ const VOICE_EXAMPLES: Record<Exclude<StepKey, 'review'>, string> = {
   training: '“I train 12 hours a week at Kalev club in Tallinn. I fly to a camp in Japan on 5 January for two weeks.”',
   injuries: '“I sprained my left ankle last March landing a throw. It healed after six weeks of physio. My right shoulder still hurts when I lift, about 4 out of 10.”',
   goals: '“I want to win the national championship by June, and make the national team this year.”',
-  competitions: '“Estonian Open on 10 February in Tallinn, two days. I want a medal and feel about 7 out of 10 ready.”',
+  competitions: '“Estonian Open on 10 February in Tallinn, two days. I want a medal.”',
   contact: '“My email is jaan dot tamm at gmail dot com, phone plus 372 5123 4567. I use WhatsApp and Telegram.”',
 }
 
@@ -1774,11 +1762,12 @@ function AreaField({ label, error, hint, optionalLabel, onValue, ...props }: Fie
   )
 }
 
-function SelectField({ label, error, hint, optionalLabel, value, onValue, options }: FieldMeta & { value: string, onValue: (v: string) => void, options: { value: string, label: string }[] }) {
+function SelectField({ hint, optionalLabel, ...picker }: FieldMeta & ComponentProps<typeof SelectPicker>) {
   const id = useId()
+  const { label, error } = picker
   return (
     <div>
-      <SelectPicker label={label} error={error} describedBy={describedBy(id, { error, hint, optionalLabel })} value={value} onValue={onValue} options={options} />
+      <SelectPicker {...picker} describedBy={describedBy(id, { error, hint, optionalLabel })} />
       <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
     </div>
   )

@@ -66,7 +66,8 @@ const STEP_SCHEMAS = {
   }),
   training: z.object({
     trainingHours: z.enum(TRAINING_VOLUMES).nullable().describe('Current training volume as a range of hours per week. Convert sessions to hours if needed; a value on a boundary goes to the higher range (10 h → "10–15", 30 h → "30+").'),
-    trainingLocations: z.enum(TRAINING_PLACES).nullable().describe('The main kind of place they train at; "Other" when none fits.'),
+    trainingLocations: z.array(z.enum(TRAINING_PLACES)).describe('Every kind of place they train at; "Other" for one none fits. Empty if not said.'),
+    trainingPlaceOther: text('The place in their words, only when trainingLocations has "Other", e.g. "Ice rink"; else null.'),
     travelDate: date('Start date of upcoming travel.'),
     travelDuration: text('How long the upcoming travel lasts, e.g. "2 weeks".'),
   }),
@@ -102,11 +103,6 @@ const STEP_SCHEMAS = {
       durationDays: num('How many days it lasts.'),
       matches: num('Number of matches or fights.'),
       goal: text('Their goal for it, e.g. "Podium".'),
-      readiness: scale('How ready they feel.'),
-      injuryConcerns: text('Injury concerns going in.'),
-      outcome: text('Result, for a competition that already happened.'),
-      workedWell: text('What worked well (past competitions).'),
-      needsImproving: text('What needs improving (past competitions).'),
       recoveryDays: num('Recovery days needed afterwards.'),
     })).describe('One entry per competition mentioned.'),
   }),
@@ -151,7 +147,7 @@ const STEP_HINTS = {
   training: 'Training and travel: weekly training hours, where they train, upcoming travel date and duration.',
   injuries: 'Injury history: current injuries and past ones that still matter.',
   goals: 'Goals: what they want to achieve and by when.',
-  competitions: 'Competitions: upcoming ones, and recent ones with results.',
+  competitions: 'Competitions they have coming up.',
   contact: 'Contact: email, phone, messaging apps.',
 }
 

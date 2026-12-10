@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -492,11 +492,19 @@ export interface Option {
  * peach. As the app's selectors, it carries no label tag — the label is the
  * placeholder while empty, and stays for screen readers.
  */
-export function SelectPicker({ label, error, describedBy, value, onValue, options }: FieldProps & {
-  value: string
-  onValue: (v: string) => void
-  options: Option[]
-}) {
+type SelectValue =
+  | { multiple?: false, value: string, onValue: (v: string) => void }
+  | { multiple: true, value: string[], onValue: (v: string[]) => void }
+
+/**
+ * One option, or with `multiple` any number: then each row carries a
+ * checkbox, a tap ticks or unticks it and the list stays open, and the
+ * field shows the picked ones in the options' order.
+ */
+export function SelectPicker(props: FieldProps & SelectValue & { options: Option[] }) {
+  const { label, error, describedBy, options } = props
+  const { t } = useTranslation()
+  const isSelected = (v: string) => (props.multiple ? props.value.includes(v) : props.value === v)
   const phone = usePhone()
   const id = useId()
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -524,9 +532,13 @@ export function SelectPicker({ label, error, describedBy, value, onValue, option
     return () => cancelAnimationFrame(frame)
   }, [open])
 
-  const chosen = options.find(o => o.value === value)
+  const chosen = options.filter(o => isSelected(o.value))
   const pick = (v: string) => {
-    onValue(v)
+    if (props.multiple) {
+      props.onValue(options.filter(o => isSelected(o.value) !== (o.value === v)).map(o => o.value))
+      return
+    }
+    props.onValue(v)
     close()
   }
 
@@ -542,27 +554,35 @@ export function SelectPicker({ label, error, describedBy, value, onValue, option
   }
 
   const list = (
-    <div ref={listRef} role="listbox" aria-label={label} onKeyDown={onListKey} className="flex flex-col">
-      {options.map(o => (
-        <button
-          key={o.value}
-          type="button"
-          role="option"
-          aria-selected={o.value === value}
-          onClick={() => pick(o.value)}
-          className={cx(
-            'w-full cursor-pointer rounded-[8px] px-3 py-2.5 text-start text-[14px] font-normal transition-colors hover:bg-[rgba(7,2,51,0.05)] focus-visible:bg-[rgba(7,2,51,0.05)] focus-visible:outline-none',
-            o.value === value ? 'bg-[#FFF1EC] font-semibold text-[#FF5A36] hover:bg-[#FFE4DA] focus-visible:bg-[#FFE4DA]' : 'text-[#070233]',
-          )}
-        >
-          {o.label}
-        </button>
-      ))}
+    <div ref={listRef} role="listbox" aria-label={label} aria-multiselectable={props.multiple || undefined} onKeyDown={onListKey} className="flex flex-col">
+      {options.map((o) => {
+        const on = isSelected(o.value)
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="option"
+            aria-selected={on}
+            onClick={() => pick(o.value)}
+            className={cx(
+              'flex w-full cursor-pointer items-center gap-3 rounded-[8px] px-3 py-2.5 text-start text-[14px] font-normal transition-colors hover:bg-[rgba(7,2,51,0.05)] focus-visible:bg-[rgba(7,2,51,0.05)] focus-visible:outline-none',
+              on ? 'bg-[#FFF1EC] font-semibold text-[#FF5A36] hover:bg-[#FFE4DA] focus-visible:bg-[#FFE4DA]' : 'text-[#070233]',
+            )}
+          >
+            {props.multiple && (
+              <span aria-hidden="true" className={cx('flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border', on ? 'border-[#FF5A36] bg-[#FF5A36] text-white' : 'border-[rgba(7,2,51,0.3)] bg-white')}>
+                {on && <Check className="size-3" strokeWidth={3} />}
+              </span>
+            )}
+            {o.label}
+          </button>
+        )
+      })}
     </div>
   )
 
   return (
-    <div className="mtm-field mtm-field-select" data-empty={chosen ? 'false' : 'true'}>
+    <div className="mtm-field mtm-field-select" data-empty={chosen.length ? 'false' : 'true'}>
       <label id={`${id}-label`} htmlFor={id}>{label}</label>
       <button
         ref={triggerRef}
@@ -580,7 +600,7 @@ export function SelectPicker({ label, error, describedBy, value, onValue, option
         aria-describedby={describedBy}
         className="mtm-picker"
       >
-        <span id={`${id}-value`} className="truncate">{chosen?.label ?? label}</span>
+        <span id={`${id}-value`} className="truncate">{chosen.length ? chosen.map(o => o.label).join(', ') : label}</span>
         <ChevronDown className={cx('size-4 shrink-0 transition-transform', open && 'rotate-180')} style={{ color: NAVY }} aria-hidden="true" />
       </button>
 
@@ -588,6 +608,13 @@ export function SelectPicker({ label, error, describedBy, value, onValue, option
         ? (
             <BottomSheet open={open} onClose={close} title={label}>
               <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4" style={{ overscrollBehavior: 'contain' }}>{list}</div>
+              {props.multiple && (
+                <div className="px-6 pt-1 pb-6">
+                  <button type="button" onClick={close} className="h-12 w-full cursor-pointer rounded-full text-[15px] font-semibold text-white" style={{ background: NAVY }}>
+                    {t('athleteForm.done', 'Done')}
+                  </button>
+                </div>
+              )}
             </BottomSheet>
           )
         : open && pos && createPortal(

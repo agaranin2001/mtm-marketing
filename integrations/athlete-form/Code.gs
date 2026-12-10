@@ -16,7 +16,7 @@
  */
 
 const SHEET_ID = '1o2wjXxnmoXmBwgFKetsOn_w3pEZtep6cnGnIKTsdZz0'
-const NOTIFY_EMAIL = 'aleksei@hathor.ee'
+const NOTIFY_EMAIL = 'mihhail@monetiseur.pro'
 
 // Tabs are found by name prefix, so a small rename ("… & Results" vs
 // "… & Results analysis") doesn't break the form.
@@ -73,7 +73,7 @@ function doPost(e) {
       oneOf(p.jobHours, JOB_HOURS),
       clean(p.jobDays, 60),
       oneOf(p.trainingHours, TRAINING_VOLUMES),
-      oneOf(p.trainingLocations, TRAINING_PLACES),
+      someOf(p.trainingLocations, TRAINING_PLACES).replace('Other', clean(p.trainingPlaceOther, 100) || 'Other'),
       [p.travelDate ? formatDate(date(p.travelDate)) : '', clean(p.travelDuration, 100)].filter(String).join(', '),
       email,
       clean(contact.phone, 30),
@@ -235,6 +235,12 @@ function json(obj) {
 
 function list(v) {
   return Array.isArray(v) ? v.slice(0, MAX_ENTRIES).filter(x => x && typeof x === 'object') : []
+}
+
+// A comma-separated list from the form, kept to the allowed values in their order.
+function someOf(v, allowed) {
+  const given = typeof v === 'string' ? v.split(',').map(x => x.trim()) : []
+  return allowed.filter(a => given.includes(a)).join(', ')
 }
 
 function clean(v, max) {
