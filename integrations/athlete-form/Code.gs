@@ -133,11 +133,20 @@ function doPost(e) {
       lock.releaseLock()
     }
 
-    sendEmail({ name, email, personalRow, injuryRows, goalRows, competitionRows })
+    // The submission is saved at this point. If the email can't be sent
+    // (authorization, daily quota), still report success: an error here
+    // would make the athlete send it again and duplicate the rows.
+    try {
+      sendEmail({ name, email, personalRow, injuryRows, goalRows, competitionRows })
+    }
+    catch (err) {
+      console.error('Saved, but the notification email failed: ' + err)
+      return json({ ok: true, emailed: false })
+    }
     return json({ ok: true })
   }
   catch (err) {
-    console.error(err)
+    console.error('Submission failed: ' + err)
     return json({ ok: false, error: 'server' })
   }
 }

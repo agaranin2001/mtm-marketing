@@ -488,9 +488,9 @@ function AthleteFormPage() {
     setStatus('sending')
     try {
       const res = await fetch(ENDPOINT, { method: 'POST', body: payload })
-      const body = await res.json().catch(() => null) as { ok?: boolean } | null
+      const body = await res.json().catch(() => null) as { ok?: boolean, error?: string } | null
       if (!res.ok || !body?.ok)
-        throw new Error('Submission rejected')
+        throw new Error(`Submission rejected: ${body?.error ?? `HTTP ${res.status}, no JSON reply`}`)
       setStatus('done')
     }
     catch (e) {

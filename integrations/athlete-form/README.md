@@ -40,6 +40,17 @@ submission to `NOTIFY_EMAIL`.
 When you change `Code.gs` later, use **Deploy → Manage deployments → Edit → New version**.
 This keeps the same URL.
 
+## Troubleshooting
+
+- **"Something went wrong and your details were not sent"**: the browser console shows
+  `Submission rejected: <code>`. `invalid` means the name or email didn't pass the script's
+  checks; `server` means the script failed. Open the script → **Executions** to see the error.
+- **Rows arrive but no email**: the script logs "Saved, but the notification email failed" in
+  **Executions**. Usually the script isn't authorized to send mail (run `doGet` once from the
+  editor and accept the permissions, then deploy a new version) or the daily mail quota is used up.
+- After editing `Code.gs`, deploy it as a **new version** of the existing deployment
+  (Deploy → Manage deployments → Edit → Version: New version) so the URL stays the same.
+
 ## Fill by voice
 
 Each step (except the review) has a **Voice** button in the footer. It opens a recorder: the
