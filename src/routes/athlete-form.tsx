@@ -1,0 +1,1200 @@
+import type { CSSProperties, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
+import { createFileRoute } from '@tanstack/react-router'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { Check, ChevronLeft, Loader2, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { IMAGES } from '@/lib/assets'
+import '@/styles/mtm-form.css'
+
+// Unlisted athlete onboarding form. Not linked from the site and kept out of
+// search engines (robots meta here + X-Robots-Tag in server.js).
+//
+// The steps follow the "TEMPLATE Athlete check | info, onboarding" Google
+// Sheet: Personal info (steps 1–4), Injuries history, Goals, and Upcoming
+// competitions & Results analysis. Each injury, goal and competition becomes
+// its own row in that tab, keyed by the athlete's name. Submissions go to a
+// Google Apps Script web app that appends the rows and emails the team: see
+// integrations/athlete-form/.
+//
+// Drawn in the product app's design (Monetiseur Talent Management, @mtm/ui as
+// the app skins it): the split sign-in shell (SplitAuthLayout), floating-label
+// fields, navy pill buttons, the blue progress bar and hairline cards.
+const ENDPOINT: string = import.meta.env.VITE_ATHLETE_FORM_ENDPOINT ?? ''
+
+export const Route = createFileRoute('/athlete-form')({
+  component: AthleteFormPage,
+})
+
+// Product tokens (@mtm/ui brand.css + the app's Monetiseur fork).
+const C = {
+  navy: '#070233',
+  red: '#ff1700',
+  coral: '#ff5a36',
+  blue: '#2F9BFF',
+  success: '#2F9A48',
+} as const
+const MUTED = 'rgba(7,2,51,0.6)'
+const HAIRLINE = 'rgba(7,2,51,0.08)'
+const SUPPORT_FONT: CSSProperties = { fontFamily: '\'Inter\', \'Montserrat\', ui-sans-serif, sans-serif' }
+const DISPLAY_FONT: CSSProperties = { fontFamily: '\'Integral CF\', Montserrat, ui-sans-serif, sans-serif' }
+
+// ── Data model: one field per template column ─────────────────────────
+
+// Sheet "Personal info", columns B–O.
+interface Personal {
+  name: string
+  birthDate: string // yyyy-mm-dd
+  sport: string
+  experience: string // years in the sport
+  height: string // cm
+  weight: string // kg
+  weightClass: string // kg
+  dominantSide: '' | 'Right' | 'Left' | 'Both'
+  job: string
+  jobHours: string // hours per week
+  jobDays: string[] // which days in a week
+  trainingHours: string // weekly volume, hours
+  trainingLocations: string
+  travelDate: string // upcoming traveling: date…
+  travelDuration: string // …and how long
+}
+
+// Not in the template: written to "Personal info" after the travel column (P–R).
+interface Contact {
+  email: string
+  phone: string
+  messengers: string[]
+}
+const MESSENGERS = ['WhatsApp', 'Telegram', 'Facebook Messenger', 'Viber', 'Signal', 'Instagram', 'WeChat', 'iMessage'] as const
+// Messengers that find people by phone number.
+const PHONE_MESSENGERS = new Set<string>(['WhatsApp', 'Telegram', 'Viber', 'Signal', 'iMessage'])
+
+// Sheet "Injuries history", columns C–M.
+const INJURY_TYPES = ['Burns', 'Cuts/Lacerations', 'Dislocations', 'Bone fractures', 'Tendinitis', 'Bursitis', 'Sprains/Strains', 'Golfer’s Elbow', 'Tennis Elbow', 'Shin Splints', 'Plantar Fasciitis', 'Nerve pain', 'Concussions', 'Other (describe)'] as const
+interface Injury {
+  status: '' | 'Injured' | 'Healed'
+  type: string
+  typeOther: string
+  bodyPart: string
+  cause: string
+  painRest: number | null
+  painUse: number | null
+  injuredOn: string
+  recoveredOn: string
+  recoveredHow: string
+  recurring: '' | 'yes' | 'no'
+  recurredOn: string
+  recurrence: string
+}
+
+// Sheet "Goals", columns C–E.
+interface Goal {
+  status: 'Active' | 'Completed' | 'Paused'
+  description: string
+  achieveBy: string
+}
+
+// Sheet "Upcoming competitions & Results analysis", columns C–N.
+interface Competition {
+  name: string
+  date: string
+  location: string
+  durationDays: string
+  matches: string
+  goal: string
+  outcome: string
+  readiness: number | null
+  injuryConcerns: string
+  workedWell: string
+  needsImproving: string
+  recoveryDays: string
+}
+
+const EMPTY_PERSONAL: Personal = {
+  name: '',
+  birthDate: '',
+  sport: '',
+  experience: '',
+  height: '',
+  weight: '',
+  weightClass: '',
+  dominantSide: '',
+  job: '',
+  jobHours: '',
+  jobDays: [],
+  trainingHours: '',
+  trainingLocations: '',
+  travelDate: '',
+  travelDuration: '',
+}
+const newInjury = (): Injury => ({ status: '', type: '', typeOther: '', bodyPart: '', cause: '', painRest: null, painUse: null, injuredOn: '', recoveredOn: '', recoveredHow: '', recurring: '', recurredOn: '', recurrence: '' })
+const newGoal = (): Goal => ({ status: 'Active', description: '', achieveBy: '' })
+const newCompetition = (): Competition => ({ name: '', date: '', location: '', durationDays: '', matches: '', goal: '', outcome: '', readiness: null, injuryConcerns: '', workedWell: '', needsImproving: '', recoveryDays: '' })
+
+const MAX_ENTRIES = 20
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const
+
+type StepKey = 'about' | 'body' | 'work' | 'training' | 'injuries' | 'goals' | 'competitions' | 'contact' | 'review'
+const STEPS: StepKey[] = ['about', 'body', 'work', 'training', 'injuries', 'goals', 'competitions', 'contact', 'review']
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+// Loose on purpose: +, spaces, dashes, dots and brackets allowed; 7–15 digits.
+function validPhone(v: string) {
+  if (!/^\+?[\d\s().-]+$/.test(v))
+    return false
+  const digits = v.replace(/\D/g, '').length
+  return digits >= 7 && digits <= 15
+}
+
+const TODAY = new Date().toISOString().slice(0, 10)
+
+function formatDate(iso: string) {
+  const [y, m, d] = iso.split('-')
+  return y && m && d ? `${d}.${m}.${y}` : ''
+}
+
+function inRange(v: string, min: number, max: number) {
+  if (!v)
+    return true
+  const n = Number(v)
+  return Number.isFinite(n) && n >= min && n <= max
+}
+
+function validDate(v: string, opts: { required?: boolean, notFuture?: boolean } = {}) {
+  if (!v)
+    return !opts.required
+  return v >= '1900-01-01' && v <= '2100-12-31' && (!opts.notFuture || v <= TODAY)
+}
+
+function AthleteFormPage() {
+  const { t } = useTranslation()
+
+  const [step, setStep] = useState(0)
+  const [p, setP] = useState<Personal>(EMPTY_PERSONAL)
+  const [injuries, setInjuries] = useState<Injury[]>([])
+  const [goals, setGoals] = useState<Goal[]>([])
+  const [competitions, setCompetitions] = useState<Competition[]>([])
+  const [contact, setContact] = useState<Contact>({ email: '', phone: '', messengers: [] })
+  const [touched, setTouched] = useState(false)
+  const [consent, setConsent] = useState(false)
+  const [honeypot, setHoneypot] = useState('')
+  const [status, setStatus] = useState<'idle' | 'sending' | 'done' | 'error'>('idle')
+
+  // Keep this page out of search results.
+  useEffect(() => {
+    const meta = document.createElement('meta')
+    meta.name = 'robots'
+    meta.content = 'noindex, nofollow'
+    document.head.appendChild(meta)
+    const prevTitle = document.title
+    document.title = t('athleteForm.pageTitle', 'Athlete onboarding – Monetiseur')
+    return () => {
+      meta.remove()
+      document.title = prevTitle
+    }
+  }, [t])
+
+  // Scroll to the top of the form on every step change (long steps on phones).
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [step])
+
+  const setPersonal = <K extends keyof Personal>(key: K, value: Personal[K]) =>
+    setP(d => ({ ...d, [key]: value }))
+  const updateAt = <T,>(set: React.Dispatch<React.SetStateAction<T[]>>) =>
+    <K extends keyof T>(i: number, key: K, value: T[K]) =>
+      set(list => list.map((item, j) => (j === i ? { ...item, [key]: value } : item)))
+  const setInjury = updateAt(setInjuries)
+  const setGoal = updateAt(setGoals)
+  const setCompetition = updateAt(setCompetitions)
+
+  const key = STEPS[step]
+  const msg = {
+    required: t('athleteForm.errors.required', 'This field is required.'),
+    choose: t('athleteForm.errors.choose', 'Please choose one.'),
+    date: t('athleteForm.errors.date', 'Please enter a valid date.'),
+    number: (min: number, max: number) => t('athleteForm.errors.range', 'Enter a number from {{min}} to {{max}}.', { min, max }),
+  }
+
+  // Per-step errors, keyed by field ("injuries.0.type" for list entries);
+  // a step can only be left when it has none.
+  const errors: Record<string, string> = {}
+  if (key === 'about') {
+    if (!p.name.trim())
+      errors.name = t('athleteForm.errors.name', 'Please enter your full name.')
+    if (!p.birthDate || !validDate(p.birthDate, { notFuture: true }))
+      errors.birthDate = t('athleteForm.errors.birthDate', 'Please enter a valid date of birth.')
+    if (!p.sport.trim())
+      errors.sport = t('athleteForm.errors.sport', 'Please enter your sport.')
+    if (!inRange(p.experience, 0, 80))
+      errors.experience = msg.number(0, 80)
+  }
+  if (key === 'body') {
+    if (!inRange(p.height, 50, 250))
+      errors.height = msg.number(50, 250)
+    if (!inRange(p.weight, 15, 250))
+      errors.weight = msg.number(15, 250)
+    if (!inRange(p.weightClass, 15, 250))
+      errors.weightClass = msg.number(15, 250)
+  }
+  if (key === 'work' && !inRange(p.jobHours, 0, 100))
+    errors.jobHours = msg.number(0, 100)
+  if (key === 'training') {
+    if (!inRange(p.trainingHours, 0, 100))
+      errors.trainingHours = msg.number(0, 100)
+    if (!validDate(p.travelDate))
+      errors.travelDate = msg.date
+  }
+  if (key === 'injuries') {
+    injuries.forEach((inj, i) => {
+      if (!inj.status)
+        errors[`injuries.${i}.status`] = msg.choose
+      if (!inj.type)
+        errors[`injuries.${i}.type`] = msg.choose
+      if (inj.type === 'Other (describe)' && !inj.typeOther.trim())
+        errors[`injuries.${i}.typeOther`] = msg.required
+      if (!inj.bodyPart.trim())
+        errors[`injuries.${i}.bodyPart`] = msg.required
+      for (const f of ['injuredOn', 'recoveredOn', 'recurredOn'] as const) {
+        if (!validDate(inj[f], { notFuture: true }))
+          errors[`injuries.${i}.${f}`] = msg.date
+      }
+      if (inj.injuredOn && inj.recoveredOn && inj.recoveredOn < inj.injuredOn)
+        errors[`injuries.${i}.recoveredOn`] = t('athleteForm.errors.recoveredBeforeInjured', 'Recovery can’t be before the injury.')
+    })
+  }
+  if (key === 'goals') {
+    goals.forEach((g, i) => {
+      if (!g.description.trim())
+        errors[`goals.${i}.description`] = msg.required
+      if (!validDate(g.achieveBy))
+        errors[`goals.${i}.achieveBy`] = msg.date
+    })
+  }
+  if (key === 'competitions') {
+    competitions.forEach((c, i) => {
+      if (!c.name.trim())
+        errors[`competitions.${i}.name`] = msg.required
+      if (!validDate(c.date, { required: true }))
+        errors[`competitions.${i}.date`] = msg.date
+      if (!inRange(c.durationDays, 0, 365))
+        errors[`competitions.${i}.durationDays`] = msg.number(0, 365)
+      if (!inRange(c.matches, 0, 500))
+        errors[`competitions.${i}.matches`] = msg.number(0, 500)
+      if (!inRange(c.recoveryDays, 0, 365))
+        errors[`competitions.${i}.recoveryDays`] = msg.number(0, 365)
+    })
+  }
+  if (key === 'contact') {
+    if (!EMAIL_RE.test(contact.email.trim()))
+      errors.email = t('athleteForm.errors.email', 'Please enter a valid email address.')
+    if (contact.phone.trim() && !validPhone(contact.phone.trim()))
+      errors.phone = t('athleteForm.errors.phone', 'Please enter a valid phone number, with the country code.')
+    else if (!contact.phone.trim() && contact.messengers.some(m => PHONE_MESSENGERS.has(m)))
+      errors.phone = t('athleteForm.errors.phoneForMessenger', 'Add your phone number so we can find you on the messengers you chose.')
+  }
+  if (key === 'review' && !consent)
+    errors.consent = t('athleteForm.errors.consent', 'Please confirm to continue.')
+  const hasErrors = Object.keys(errors).length > 0
+  const err = (k: string) => (touched ? errors[k] : undefined)
+
+  const next = () => {
+    setTouched(true)
+    if (hasErrors)
+      return
+    setTouched(false)
+    if (step < STEPS.length - 1) {
+      setStep(s => s + 1)
+      return
+    }
+    void submit()
+  }
+
+  const back = () => {
+    setTouched(false)
+    setStatus(s => (s === 'error' ? 'idle' : s))
+    setStep(s => Math.max(0, s - 1))
+  }
+
+  const goTo = (target: StepKey) => {
+    setTouched(false)
+    setStep(STEPS.indexOf(target))
+  }
+
+  async function submit() {
+    // text/plain body keeps this a "simple" request (no CORS preflight),
+    // which Apps Script web apps require.
+    const payload = JSON.stringify({
+      personal: { ...p, jobDays: DAYS.filter(d => p.jobDays.includes(d)).join(', ') },
+      injuries: injuries.map(inj => ({
+        ...inj,
+        type: inj.type === 'Other (describe)' ? `Other: ${inj.typeOther.trim()}` : inj.type,
+        // Only a healed injury has a recovery; only a recurring one a recurrence.
+        recoveredOn: inj.status === 'Healed' ? inj.recoveredOn : '',
+        recoveredHow: inj.status === 'Healed' ? inj.recoveredHow : '',
+        recurredOn: inj.recurring === 'yes' ? inj.recurredOn : '',
+        recurrence: inj.recurring === 'yes' ? inj.recurrence : '',
+      })),
+      goals,
+      competitions,
+      contact: {
+        email: contact.email.trim(),
+        phone: contact.phone.trim(),
+        messengers: MESSENGERS.filter(m => contact.messengers.includes(m)).join(', '),
+      },
+      website: honeypot,
+    })
+
+    if (!ENDPOINT) {
+      // Local dev without the Apps Script deployed: pretend the send worked,
+      // so the whole flow can be tested. A production build still fails.
+      if (import.meta.env.DEV) {
+        console.info('[athlete-form] VITE_ATHLETE_FORM_ENDPOINT is not set; test submission, nothing was sent:', JSON.parse(payload))
+        setStatus('sending')
+        await new Promise(r => setTimeout(r, 700))
+        setStatus('done')
+        return
+      }
+      console.error('VITE_ATHLETE_FORM_ENDPOINT is not set; see integrations/athlete-form/README.md')
+      setStatus('error')
+      return
+    }
+    setStatus('sending')
+    try {
+      const res = await fetch(ENDPOINT, { method: 'POST', body: payload })
+      const body = await res.json().catch(() => null) as { ok?: boolean } | null
+      if (!res.ok || !body?.ok)
+        throw new Error('Submission rejected')
+      setStatus('done')
+    }
+    catch (e) {
+      console.error(e)
+      setStatus('error')
+    }
+  }
+
+  const stepTitles: Record<StepKey, string> = {
+    about: t('athleteForm.steps.about', 'About you'),
+    body: t('athleteForm.steps.body', 'Your body'),
+    work: t('athleteForm.steps.work', 'Work'),
+    training: t('athleteForm.steps.training', 'Training and travel'),
+    injuries: t('athleteForm.steps.injuries', 'Injury history'),
+    goals: t('athleteForm.steps.goals', 'Your goals'),
+    competitions: t('athleteForm.steps.competitions', 'Competitions'),
+    contact: t('athleteForm.steps.contact', 'How to reach you'),
+    review: t('athleteForm.steps.review', 'Check your details'),
+  }
+  const stepIntros: Partial<Record<StepKey, string>> = {
+    work: t('athleteForm.intros.work', 'If you have a job or study alongside your sport, tell us about it. Skip this step if not.'),
+    injuries: t('athleteForm.intros.injuries', 'Add current injuries and past ones that still matter. If you have none, just continue.'),
+    goals: t('athleteForm.intros.goals', 'What do you want to achieve? Add as many goals as you like.'),
+    competitions: t('athleteForm.intros.competitions', 'Add upcoming competitions, and recent ones you want to analyse with your coach.'),
+    contact: t('athleteForm.intros.contact', 'Your coach and the Monetiseur team will use these to get in touch.'),
+  }
+
+  const isLast = step === STEPS.length - 1
+  const progress = ((step + 1) / STEPS.length) * 100
+
+  if (status === 'done') {
+    return (
+      <SplitShell centered>
+        <SuccessView
+          // The display face (Integral CF demo) has no apostrophe glyph: keep its headings to plain letters.
+          heading={<>{t('athleteForm.done.heading', 'Thank')}{' '}<span style={{ color: C.red }}>{t('athleteForm.done.headingAccent', 'you')}</span></>}
+          body={t('athleteForm.done.body', 'Your details have been sent to your coach and the Monetiseur team. We will be in touch about the next steps.')}
+          contactLine={t('athleteForm.done.contact', 'We will reach you at {{email}}.', { email: contact.email.trim() })}
+        />
+      </SplitShell>
+    )
+  }
+
+  const optional = t('athleteForm.optional', 'Optional')
+  const yesNo = [
+    { value: 'yes', label: t('athleteForm.yes', 'Yes') },
+    { value: 'no', label: t('athleteForm.no', 'No') },
+  ]
+
+  return (
+    <SplitShell
+      heading={<>{t('athleteForm.heading', 'Athlete')}{' '}<span style={{ color: C.red }}>{t('athleteForm.headingAccent', 'onboarding')}</span></>}
+      intro={t('athleteForm.intro', 'Tell your coach about yourself, your injuries, goals and competitions. It takes about five minutes.')}
+    >
+      <form noValidate onSubmit={(e) => { e.preventDefault(); next() }} className="flex w-full flex-col">
+        {/* Progress: the app's Progress primitive, blue on a navy-tinted track. */}
+        <div className="mb-3 flex items-center justify-between text-[13px]" style={SUPPORT_FONT}>
+          <span className="font-semibold" style={{ color: C.navy }}>
+            {t('athleteForm.stepOf', 'Step {{current}} of {{total}}', { current: step + 1, total: STEPS.length })}
+          </span>
+          <span style={{ color: MUTED }}>{Math.round(progress)}%</span>
+        </div>
+        <div
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress)}
+          className="mb-8 h-2 w-full overflow-hidden rounded-full"
+          style={{ backgroundColor: 'rgba(7,2,51,0.2)' }}
+        >
+          <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${progress}%`, backgroundColor: C.blue }} />
+        </div>
+
+        <h2 className="text-[20px] leading-tight font-bold" style={{ color: C.navy }}>{stepTitles[key]}</h2>
+        {stepIntros[key] && <p className="mt-2 text-[14px] leading-relaxed" style={{ color: `${C.navy}b3` }}>{stepIntros[key]}</p>}
+
+        {/* Honeypot for bots: hidden from people and screen readers. */}
+        <input
+          type="text"
+          name="website"
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          value={honeypot}
+          onChange={e => setHoneypot(e.target.value)}
+          className="absolute -left-[9999px] h-0 w-0 opacity-0"
+        />
+
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={key}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.18 }}
+            className="mt-6 flex flex-col gap-5"
+          >
+            {key === 'about' && (
+              <>
+                <TextField label={t('athleteForm.fields.name', 'Full name')} error={err('name')} autoFocus autoComplete="name" value={p.name} onValue={v => setPersonal('name', v)} />
+                <TextField label={t('athleteForm.fields.birthDate', 'Date of birth')} error={err('birthDate')} type="date" required autoComplete="bday" min="1900-01-01" max={TODAY} value={p.birthDate} onValue={v => setPersonal('birthDate', v)} />
+                <TextField label={t('athleteForm.fields.sport', 'Sport')} hint={t('athleteForm.hints.sport', 'For example judo, football or athletics.')} error={err('sport')} value={p.sport} onValue={v => setPersonal('sport', v)} />
+                <TextField label={t('athleteForm.fields.experience', 'Experience')} suffix={t('athleteForm.units.years', 'years')} optionalLabel={optional} hint={t('athleteForm.hints.experience', 'Years in the sport.')} error={err('experience')} type="number" inputMode="decimal" min={0} max={80} value={p.experience} onValue={v => setPersonal('experience', v)} />
+              </>
+            )}
+
+            {key === 'body' && (
+              <>
+                <div className="grid grid-cols-2 gap-4">
+                  <TextField label={t('athleteForm.fields.height', 'Height')} suffix="cm" optionalLabel={optional} error={err('height')} autoFocus type="number" inputMode="decimal" min={50} max={250} value={p.height} onValue={v => setPersonal('height', v)} />
+                  <TextField label={t('athleteForm.fields.weight', 'Weight')} suffix="kg" optionalLabel={optional} error={err('weight')} type="number" inputMode="decimal" min={15} max={250} value={p.weight} onValue={v => setPersonal('weight', v)} />
+                </div>
+                <TextField label={t('athleteForm.fields.weightClass', 'Weight class')} suffix="kg" optionalLabel={optional} hint={t('athleteForm.hints.weightClass', 'If your sport has weight classes.')} error={err('weightClass')} type="number" inputMode="decimal" min={15} max={250} value={p.weightClass} onValue={v => setPersonal('weightClass', v)} />
+                <ChoiceGroup
+                  label={t('athleteForm.fields.dominantSide', 'Dominant side')}
+                  optionalLabel={optional}
+                  columns={3}
+                  value={p.dominantSide}
+                  onValue={v => setPersonal('dominantSide', (v === p.dominantSide ? '' : v) as Personal['dominantSide'])}
+                  options={[
+                    { value: 'Right', label: t('athleteForm.side.right', 'Right') },
+                    { value: 'Left', label: t('athleteForm.side.left', 'Left') },
+                    { value: 'Both', label: t('athleteForm.side.both', 'Both') },
+                  ]}
+                />
+              </>
+            )}
+
+            {key === 'work' && (
+              <>
+                <TextField label={t('athleteForm.fields.job', 'Job')} optionalLabel={optional} hint={t('athleteForm.hints.job', 'What you do, e.g. student, accountant.')} autoFocus value={p.job} onValue={v => setPersonal('job', v)} />
+                <TextField label={t('athleteForm.fields.jobHours', 'Working hours')} suffix={t('athleteForm.units.hPerWeek', 'h/week')} optionalLabel={optional} error={err('jobHours')} type="number" inputMode="decimal" min={0} max={100} value={p.jobHours} onValue={v => setPersonal('jobHours', v)} />
+                <DayPicker
+                  label={t('athleteForm.fields.jobDays', 'Working days')}
+                  optionalLabel={optional}
+                  value={p.jobDays}
+                  onValue={v => setPersonal('jobDays', v)}
+                  dayLabel={d => t(`athleteForm.days.${d.toLowerCase()}`, d)}
+                />
+              </>
+            )}
+
+            {key === 'training' && (
+              <>
+                <TextField label={t('athleteForm.fields.trainingHours', 'Current training volume')} suffix={t('athleteForm.units.hPerWeek', 'h/week')} optionalLabel={optional} error={err('trainingHours')} autoFocus type="number" inputMode="decimal" min={0} max={100} value={p.trainingHours} onValue={v => setPersonal('trainingHours', v)} />
+                <TextField label={t('athleteForm.fields.trainingLocations', 'Where you train')} optionalLabel={optional} hint={t('athleteForm.hints.trainingLocations', 'Clubs, gyms or cities.')} value={p.trainingLocations} onValue={v => setPersonal('trainingLocations', v)} />
+                <SectionLabel>{t('athleteForm.sections.travel', 'Upcoming travel')}</SectionLabel>
+                <div className="-mt-2 grid grid-cols-2 gap-4">
+                  <TextField label={t('athleteForm.fields.travelDate', 'Date')} optionalLabel={optional} error={err('travelDate')} type="date" required={false} min={TODAY} value={p.travelDate} onValue={v => setPersonal('travelDate', v)} />
+                  <TextField label={t('athleteForm.fields.travelDuration', 'How long')} optionalLabel={optional} hint={t('athleteForm.hints.travelDuration', 'e.g. 2 weeks')} value={p.travelDuration} onValue={v => setPersonal('travelDuration', v)} />
+                </div>
+              </>
+            )}
+
+            {key === 'injuries' && (
+              <EntryList
+                items={injuries}
+                addLabel={injuries.length ? t('athleteForm.add.anotherInjury', 'Add another injury') : t('athleteForm.add.injury', 'Add an injury')}
+                emptyLabel={t('athleteForm.empty.injuries', 'No injuries added.')}
+                onAdd={() => setInjuries(l => [...l, newInjury()])}
+                onRemove={i => setInjuries(l => l.filter((_, j) => j !== i))}
+                title={i => t('athleteForm.entry.injury', 'Injury {{n}}', { n: i + 1 })}
+                removeLabel={t('athleteForm.remove', 'Remove')}
+                render={(inj, i) => {
+                  const e = (f: string) => err(`injuries.${i}.${f}`)
+                  const set = <K extends keyof Injury>(f: K, v: Injury[K]) => setInjury(i, f, v)
+                  return (
+                    <>
+                      <ChoiceGroup
+                        label={t('athleteForm.fields.injuryStatus', 'Status')}
+                        error={e('status')}
+                        value={inj.status}
+                        onValue={v => set('status', v as Injury['status'])}
+                        options={[
+                          { value: 'Injured', label: t('athleteForm.injuryStatus.injured', 'Still injured') },
+                          { value: 'Healed', label: t('athleteForm.injuryStatus.healed', 'Healed') },
+                        ]}
+                      />
+                      <SelectField label={t('athleteForm.fields.injuryType', 'Injury type')} error={e('type')} value={inj.type} onValue={v => set('type', v)}>
+                        {INJURY_TYPES.map(type => <option key={type} value={type}>{t(`athleteForm.injuryTypes.${type}`, type)}</option>)}
+                      </SelectField>
+                      {inj.type === 'Other (describe)' && (
+                        <TextField label={t('athleteForm.fields.injuryTypeOther', 'Describe the injury')} error={e('typeOther')} value={inj.typeOther} onValue={v => set('typeOther', v)} />
+                      )}
+                      <TextField label={t('athleteForm.fields.bodyPart', 'Injured body part')} hint={t('athleteForm.hints.bodyPart', 'What exactly was injured, e.g. left knee ACL.')} error={e('bodyPart')} value={inj.bodyPart} onValue={v => set('bodyPart', v)} />
+                      <TextField label={t('athleteForm.fields.cause', 'How it happened')} optionalLabel={optional} value={inj.cause} onValue={v => set('cause', v)} />
+                      <Scale label={t('athleteForm.fields.painRest', 'Pain level while resting')} optionalLabel={optional} value={inj.painRest} onValue={v => set('painRest', v)} />
+                      <Scale label={t('athleteForm.fields.painUse', 'Pain level while in use')} optionalLabel={optional} value={inj.painUse} onValue={v => set('painUse', v)} />
+                      <TextField label={t('athleteForm.fields.injuredOn', 'Injured when')} optionalLabel={optional} error={e('injuredOn')} type="date" max={TODAY} value={inj.injuredOn} onValue={v => set('injuredOn', v)} />
+                      {inj.status === 'Healed' && (
+                        <>
+                          <TextField label={t('athleteForm.fields.recoveredOn', 'Recovered when')} optionalLabel={optional} error={e('recoveredOn')} type="date" max={TODAY} value={inj.recoveredOn} onValue={v => set('recoveredOn', v)} />
+                          <TextField label={t('athleteForm.fields.recoveredHow', 'How you healed')} optionalLabel={optional} hint={t('athleteForm.hints.recoveredHow', 'e.g. surgery, physio, rest.')} value={inj.recoveredHow} onValue={v => set('recoveredHow', v)} />
+                        </>
+                      )}
+                      <ChoiceGroup
+                        label={t('athleteForm.fields.recurring', 'Recurring injury?')}
+                        optionalLabel={optional}
+                        value={inj.recurring}
+                        onValue={v => set('recurring', (v === inj.recurring ? '' : v) as Injury['recurring'])}
+                        options={yesNo}
+                      />
+                      {inj.recurring === 'yes' && (
+                        <div className="grid grid-cols-2 gap-4">
+                          <TextField label={t('athleteForm.fields.recurredOn', 'Last time')} optionalLabel={optional} error={e('recurredOn')} type="date" max={TODAY} value={inj.recurredOn} onValue={v => set('recurredOn', v)} />
+                          <TextField label={t('athleteForm.fields.recurrence', 'How often')} optionalLabel={optional} hint={t('athleteForm.hints.recurrence', 'e.g. every season')} value={inj.recurrence} onValue={v => set('recurrence', v)} />
+                        </div>
+                      )}
+                    </>
+                  )
+                }}
+              />
+            )}
+
+            {key === 'goals' && (
+              <EntryList
+                items={goals}
+                addLabel={goals.length ? t('athleteForm.add.anotherGoal', 'Add another goal') : t('athleteForm.add.goal', 'Add a goal')}
+                emptyLabel={t('athleteForm.empty.goals', 'No goals added.')}
+                onAdd={() => setGoals(l => [...l, newGoal()])}
+                onRemove={i => setGoals(l => l.filter((_, j) => j !== i))}
+                title={i => t('athleteForm.entry.goal', 'Goal {{n}}', { n: i + 1 })}
+                removeLabel={t('athleteForm.remove', 'Remove')}
+                render={(g, i) => {
+                  const e = (f: string) => err(`goals.${i}.${f}`)
+                  return (
+                    <>
+                      <AreaField label={t('athleteForm.fields.goalDescription', 'Goal')} hint={t('athleteForm.hints.goalDescription', 'e.g. Qualify for the European Championships.')} error={e('description')} maxLength={1000} value={g.description} onValue={v => setGoal(i, 'description', v)} />
+                      <TextField label={t('athleteForm.fields.achieveBy', 'Achieve by')} optionalLabel={optional} error={e('achieveBy')} type="date" value={g.achieveBy} onValue={v => setGoal(i, 'achieveBy', v)} />
+                      <ChoiceGroup
+                        label={t('athleteForm.fields.goalStatus', 'Status')}
+                        columns={3}
+                        value={g.status}
+                        onValue={v => setGoal(i, 'status', v as Goal['status'])}
+                        options={[
+                          { value: 'Active', label: t('athleteForm.goalStatus.active', 'Active') },
+                          { value: 'Completed', label: t('athleteForm.goalStatus.completed', 'Completed') },
+                          { value: 'Paused', label: t('athleteForm.goalStatus.paused', 'Paused') },
+                        ]}
+                      />
+                    </>
+                  )
+                }}
+              />
+            )}
+
+            {key === 'competitions' && (
+              <EntryList
+                items={competitions}
+                addLabel={competitions.length ? t('athleteForm.add.anotherCompetition', 'Add another competition') : t('athleteForm.add.competition', 'Add a competition')}
+                emptyLabel={t('athleteForm.empty.competitions', 'No competitions added.')}
+                onAdd={() => setCompetitions(l => [...l, newCompetition()])}
+                onRemove={i => setCompetitions(l => l.filter((_, j) => j !== i))}
+                title={i => t('athleteForm.entry.competition', 'Competition {{n}}', { n: i + 1 })}
+                removeLabel={t('athleteForm.remove', 'Remove')}
+                render={(c, i) => {
+                  const e = (f: string) => err(`competitions.${i}.${f}`)
+                  const set = <K extends keyof Competition>(f: K, v: Competition[K]) => setCompetition(i, f, v)
+                  return (
+                    <>
+                      <TextField label={t('athleteForm.fields.competitionName', 'Competition name')} error={e('name')} value={c.name} onValue={v => set('name', v)} />
+                      <TextField label={t('athleteForm.fields.competitionDate', 'Date')} error={e('date')} type="date" required value={c.date} onValue={v => set('date', v)} />
+                      <TextField label={t('athleteForm.fields.location', 'Location')} optionalLabel={optional} value={c.location} onValue={v => set('location', v)} />
+                      <div className="grid grid-cols-2 gap-4">
+                        <TextField label={t('athleteForm.fields.durationDays', 'Duration')} suffix={t('athleteForm.units.days', 'days')} optionalLabel={optional} error={e('durationDays')} type="number" inputMode="numeric" min={0} max={365} value={c.durationDays} onValue={v => set('durationDays', v)} />
+                        <TextField label={t('athleteForm.fields.matches', 'Matches')} optionalLabel={optional} error={e('matches')} type="number" inputMode="numeric" min={0} max={500} value={c.matches} onValue={v => set('matches', v)} />
+                      </div>
+                      <TextField label={t('athleteForm.fields.competitionGoal', 'Your goal')} optionalLabel={optional} hint={t('athleteForm.hints.competitionGoal', 'Result, performance or other.')} value={c.goal} onValue={v => set('goal', v)} />
+                      <Scale label={t('athleteForm.fields.readiness', 'Readiness before the competition')} optionalLabel={optional} value={c.readiness} onValue={v => set('readiness', v)} />
+                      <TextField label={t('athleteForm.fields.injuryConcerns', 'Injury concerns')} optionalLabel={optional} value={c.injuryConcerns} onValue={v => set('injuryConcerns', v)} />
+
+                      <SectionLabel hint={t('athleteForm.hints.results', 'Fill in once the competition is over.')}>
+                        {t('athleteForm.sections.results', 'Results analysis')}
+                      </SectionLabel>
+                      <TextField label={t('athleteForm.fields.outcome', 'Outcome')} optionalLabel={optional} value={c.outcome} onValue={v => set('outcome', v)} />
+                      <AreaField label={t('athleteForm.fields.workedWell', 'What worked well')} optionalLabel={optional} maxLength={1000} value={c.workedWell} onValue={v => set('workedWell', v)} />
+                      <AreaField label={t('athleteForm.fields.needsImproving', 'What needs improving')} optionalLabel={optional} maxLength={1000} value={c.needsImproving} onValue={v => set('needsImproving', v)} />
+                      <TextField label={t('athleteForm.fields.recoveryDays', 'Recovery days required')} suffix={t('athleteForm.units.days', 'days')} optionalLabel={optional} error={e('recoveryDays')} type="number" inputMode="numeric" min={0} max={365} value={c.recoveryDays} onValue={v => set('recoveryDays', v)} />
+                    </>
+                  )
+                }}
+              />
+            )}
+
+            {key === 'contact' && (
+              <>
+                <TextField label={t('athleteForm.fields.email', 'Email')} error={err('email')} autoFocus type="email" inputMode="email" autoComplete="email" maxLength={200} value={contact.email} onValue={v => setContact(c => ({ ...c, email: v }))} />
+                <TextField label={t('athleteForm.fields.phone', 'Phone')} optionalLabel={optional} hint={t('athleteForm.hints.phone', 'With the country code, e.g. +372 5123 4567.')} error={err('phone')} type="tel" inputMode="tel" autoComplete="tel" maxLength={30} value={contact.phone} onValue={v => setContact(c => ({ ...c, phone: v }))} />
+                <MultiChoice
+                  label={t('athleteForm.fields.messengers', 'Messengers you use')}
+                  optionalLabel={optional}
+                  options={MESSENGERS}
+                  value={contact.messengers}
+                  onValue={v => setContact(c => ({ ...c, messengers: v }))}
+                />
+              </>
+            )}
+
+            {key === 'review' && (
+              <>
+                <ReviewCard title={stepTitles.about} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('about')}>
+                  <ReviewRow label={t('athleteForm.fields.name', 'Full name')} value={p.name} />
+                  <ReviewRow label={t('athleteForm.fields.birthDate', 'Date of birth')} value={formatDate(p.birthDate)} />
+                  <ReviewRow label={t('athleteForm.fields.sport', 'Sport')} value={p.sport} />
+                  <ReviewRow label={t('athleteForm.fields.experience', 'Experience')} value={p.experience && `${p.experience} ${t('athleteForm.units.years', 'years')}`} />
+                </ReviewCard>
+                <ReviewCard title={stepTitles.body} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('body')}>
+                  <ReviewRow label={t('athleteForm.fields.height', 'Height')} value={p.height && `${p.height} cm`} />
+                  <ReviewRow label={t('athleteForm.fields.weight', 'Weight')} value={p.weight && `${p.weight} kg`} />
+                  <ReviewRow label={t('athleteForm.fields.weightClass', 'Weight class')} value={p.weightClass && `${p.weightClass} kg`} />
+                  <ReviewRow label={t('athleteForm.fields.dominantSide', 'Dominant side')} value={p.dominantSide && t(`athleteForm.side.${p.dominantSide.toLowerCase()}`, p.dominantSide)} />
+                </ReviewCard>
+                <ReviewCard title={`${stepTitles.work} · ${stepTitles.training}`} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('work')}>
+                  <ReviewRow label={t('athleteForm.fields.job', 'Job')} value={p.job} />
+                  <ReviewRow label={t('athleteForm.fields.jobHours', 'Working hours')} value={p.jobHours && `${p.jobHours} ${t('athleteForm.units.hPerWeek', 'h/week')}`} />
+                  <ReviewRow label={t('athleteForm.fields.jobDays', 'Working days')} value={DAYS.filter(d => p.jobDays.includes(d)).map(d => t(`athleteForm.days.${d.toLowerCase()}`, d)).join(', ')} />
+                  <ReviewRow label={t('athleteForm.fields.trainingHours', 'Current training volume')} value={p.trainingHours && `${p.trainingHours} ${t('athleteForm.units.hPerWeek', 'h/week')}`} />
+                  <ReviewRow label={t('athleteForm.fields.trainingLocations', 'Where you train')} value={p.trainingLocations} />
+                  <ReviewRow label={t('athleteForm.sections.travel', 'Upcoming travel')} value={[formatDate(p.travelDate), p.travelDuration.trim()].filter(Boolean).join(', ')} />
+                </ReviewCard>
+                <ReviewCard title={stepTitles.injuries} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('injuries')}>
+                  {injuries.length
+                    ? injuries.map((inj, i) => (
+                        <ReviewRow
+                          key={i}
+                          label={inj.status === 'Healed' ? t('athleteForm.injuryStatus.healed', 'Healed') : t('athleteForm.injuryStatus.injured', 'Still injured')}
+                          value={[inj.type === 'Other (describe)' ? inj.typeOther : inj.type, inj.bodyPart].filter(Boolean).join(' · ')}
+                        />
+                      ))
+                    : <ReviewEmpty>{t('athleteForm.empty.injuries', 'No injuries added.')}</ReviewEmpty>}
+                </ReviewCard>
+                <ReviewCard title={stepTitles.goals} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('goals')}>
+                  {goals.length
+                    ? goals.map((g, i) => <ReviewRow key={i} label={t(`athleteForm.goalStatus.${g.status.toLowerCase()}`, g.status)} value={[g.description, g.achieveBy && `${t('athleteForm.by', 'by')} ${formatDate(g.achieveBy)}`].filter(Boolean).join(' ')} />)
+                    : <ReviewEmpty>{t('athleteForm.empty.goals', 'No goals added.')}</ReviewEmpty>}
+                </ReviewCard>
+                <ReviewCard title={stepTitles.competitions} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('competitions')}>
+                  {competitions.length
+                    ? competitions.map((c, i) => <ReviewRow key={i} label={formatDate(c.date)} value={[c.name, c.location].filter(Boolean).join(' · ')} />)
+                    : <ReviewEmpty>{t('athleteForm.empty.competitions', 'No competitions added.')}</ReviewEmpty>}
+                </ReviewCard>
+                <ReviewCard title={stepTitles.contact} editLabel={t('athleteForm.edit', 'Edit')} onEdit={() => goTo('contact')}>
+                  <ReviewRow label={t('athleteForm.fields.email', 'Email')} value={contact.email.trim()} />
+                  <ReviewRow label={t('athleteForm.fields.phone', 'Phone')} value={contact.phone.trim()} />
+                  <ReviewRow label={t('athleteForm.fields.messengers', 'Messengers you use')} value={MESSENGERS.filter(m => contact.messengers.includes(m)).join(', ')} />
+                </ReviewCard>
+
+                <div className="flex flex-col gap-1">
+                  <label className="flex cursor-pointer items-start gap-3 text-[13px] leading-relaxed" style={{ color: `${C.navy}cc` }}>
+                    <input
+                      type="checkbox"
+                      checked={consent}
+                      onChange={e => setConsent(e.target.checked)}
+                      aria-invalid={Boolean(err('consent'))}
+                      className="mt-[3px] size-4 shrink-0 cursor-pointer"
+                      style={{ accentColor: C.navy }}
+                    />
+                    <span>{t('athleteForm.consent', 'I agree that Monetiseur stores these details, including my injury history, and shares them with my coach to plan my training. If I am under 16, my parent or guardian agrees.')}</span>
+                  </label>
+                  {err('consent') && <p className="ps-7 text-sm" style={{ color: C.red }}>{errors.consent}</p>}
+                </div>
+
+                {status === 'error' && (
+                  <p role="alert" className="rounded-[8px] px-4 py-3 text-center text-sm font-medium" style={{ backgroundColor: `${C.red}1a`, color: C.red }}>
+                    {t('athleteForm.errors.submit', 'Something went wrong and your details were not sent. Please try again in a moment.')}
+                  </p>
+                )}
+              </>
+            )}
+          </motion.div>
+        </AnimatePresence>
+
+        {touched && hasErrors && key !== 'review' && (
+          <p role="alert" className="mt-6 text-sm" style={{ color: C.red }}>
+            {t('athleteForm.errors.fixAbove', 'Please fix the highlighted fields to continue.')}
+          </p>
+        )}
+
+        {/* Controls: Monetiseur's pills. Back is the quiet outline control;
+            the primary is navy, hovering to indigo, faded until the step is
+            complete (as Log In is until both fields are filled). Pinned to
+            the bottom of the screen so they stay in reach on long steps. */}
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[rgba(7,2,51,0.08)] bg-[#f8fafe]/90 px-5 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md max-sm:bg-[#F3F2F6]/90 sm:px-10 sm:py-4">
+        <div className="mx-auto flex w-full max-w-[520px] items-center gap-3">
+          {step > 0 && (
+            <button
+              type="button"
+              onClick={back}
+              disabled={status === 'sending'}
+              className="flex h-12 cursor-pointer items-center gap-1.5 rounded-full bg-[#F8FAFD] ps-4 pe-6 text-base font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8] disabled:cursor-not-allowed disabled:opacity-50"
+              style={{ color: C.navy }}
+            >
+              <ChevronLeft className="size-4" />
+              {t('athleteForm.back', 'Back')}
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={status === 'sending'}
+            className={`flex h-12 flex-1 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#070233] px-8 text-base font-medium text-white transition-[background-color,opacity] hover:bg-[#170486] disabled:cursor-wait ${hasErrors && status !== 'sending' ? 'opacity-40' : 'opacity-100'}`}
+          >
+            {status === 'sending'
+              ? <><Loader2 className="size-4 animate-spin" />{t('athleteForm.sending', 'Sending…')}</>
+              : isLast
+                ? t('athleteForm.submit', 'Submit')
+                : t('athleteForm.next', 'Continue')}
+          </button>
+        </div>
+        </div>
+      </form>
+    </SplitShell>
+  )
+}
+
+// ── Shell ─────────────────────────────────────────────────────────────
+// The product's sign-in shell (SplitAuthLayout) without its photo panel: one
+// centred column under the red mark. On a phone, the navy band with the red
+// glow and the mark, and the form on the grey sheet laid over it, rounded at
+// the top; from `sm` up, the pale page with the mark centred above the form.
+
+const LOGO_MASK = `url(${IMAGES.auth.logoWhite}) center / contain no-repeat`
+
+const HEADING_CLASS = 'text-center text-[30px] leading-[0.92] font-bold tracking-[-0.01em] uppercase sm:text-[38px]'
+
+// The last view, after a successful submission: a success badge that pops in
+// with two ripples and draws its tick, then the text rises in after it.
+function SuccessView({ heading, body, contactLine }: { heading: ReactNode, body: string, contactLine: string }) {
+  const reduce = useReducedMotion()
+  const ease = [0.22, 1, 0.36, 1] as const
+  const rise = (delay: number) => reduce
+    ? {}
+    : { initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.6, delay, ease } }
+  return (
+    <div className="flex flex-col items-center text-center" role="status" aria-live="polite">
+      <div className="relative flex size-28 items-center justify-center">
+        {!reduce && [0, 1].map(i => (
+          <motion.span
+            key={i}
+            aria-hidden="true"
+            className="absolute inset-0 rounded-full"
+            style={{ backgroundColor: C.success }}
+            initial={{ scale: 0.6, opacity: 0.35 }}
+            animate={{ scale: 1.9, opacity: 0 }}
+            transition={{ duration: 1.6, delay: 0.35 + i * 0.45, ease: 'easeOut' }}
+          />
+        ))}
+        <motion.span
+          className="relative flex size-28 items-center justify-center rounded-full"
+          style={{ backgroundColor: `${C.success}1a` }}
+          initial={reduce ? false : { scale: 0, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+        >
+          <motion.span
+            className="flex size-[72px] items-center justify-center rounded-full"
+            style={{ backgroundColor: C.success }}
+            initial={reduce ? false : { scale: 0 }}
+            animate={{ scale: 1 }}
+            transition={{ type: 'spring', stiffness: 300, damping: 16, delay: 0.12 }}
+          >
+            <svg viewBox="0 0 24 24" className="size-9" fill="none" stroke="#fff" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <motion.path
+                d="M5 12.5l4.5 4.5L19 7.5"
+                initial={reduce ? false : { pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={{ duration: 0.45, delay: 0.4, ease: 'easeOut' }}
+              />
+            </svg>
+          </motion.span>
+        </motion.span>
+      </div>
+
+      <motion.h1 className={`mt-10 ${HEADING_CLASS}`} style={{ ...DISPLAY_FONT, color: C.navy }} {...rise(0.55)}>
+        {heading}
+      </motion.h1>
+      <motion.p className="mt-5 max-w-[400px] text-[15px] leading-relaxed" style={{ color: `${C.navy}cc` }} {...rise(0.7)}>
+        {body}
+      </motion.p>
+      {contactLine && (
+        <motion.p className="mt-3 text-[13px]" style={{ color: `${C.navy}99` }} {...rise(0.82)}>
+          {contactLine}
+        </motion.p>
+      )}
+    </div>
+  )
+}
+
+function SplitShell({ heading, intro, centered = false, children }: { heading?: ReactNode, intro?: ReactNode, centered?: boolean, children: ReactNode }) {
+  return (
+    <div
+      className="flex min-h-dvh w-full flex-col bg-[#f8fafe] max-sm:bg-[#070233] max-sm:bg-[radial-gradient(ellipse_at_100%_0%,rgba(255,23,0,0.35),#170486_30%,transparent_70%)] max-sm:bg-[length:100%_140px] max-sm:bg-no-repeat"
+      style={{ fontFamily: '\'Montserrat\', ui-sans-serif, system-ui, sans-serif' }}
+    >
+      {/* The mark, centred in the header in the brand red. The SVG is drawn
+          white, so it is a mask over the red rather than a second file. */}
+      <header className="flex justify-center pt-7 sm:pt-10">
+        <a href="/" aria-label="Monetiseur" className="block">
+          <span className="block aspect-[174/14] h-4 sm:h-5" style={{ backgroundColor: C.red, WebkitMask: LOGO_MASK, mask: LOGO_MASK }} />
+        </a>
+      </header>
+
+      {/* The wizard keeps room at the bottom for its fixed button bar; the
+          centred variant (success) has no bar, so it centres in the space. */}
+      <main className={`flex flex-1 flex-col px-5 max-sm:mt-[33px] max-sm:rounded-t-[24px] max-sm:bg-[#F3F2F6] sm:px-10 ${centered ? 'justify-center py-12 sm:pb-24' : 'max-sm:pt-8 max-sm:pb-32 sm:pt-14 sm:pb-36'}`}>
+        <div className="mx-auto flex w-full max-w-[520px] flex-col">
+          {heading && <h1 className={HEADING_CLASS} style={{ ...DISPLAY_FONT, color: C.navy }}>{heading}</h1>}
+          {intro && <p className="mx-auto mt-4 max-w-[420px] text-center text-[14px]" style={{ color: `${C.navy}cc` }}>{intro}</p>}
+          <div className={heading ? 'mt-12' : ''}>{children}</div>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+// ── Repeating entries (injuries, goals, competitions) ─────────────────
+// Each entry is a content card: 10px corners, the navy hairline, no shadow.
+
+function EntryList<T>({ items, render, title, onAdd, onRemove, addLabel, emptyLabel, removeLabel }: {
+  items: T[]
+  render: (item: T, i: number) => ReactNode
+  title: (i: number) => string
+  onAdd: () => void
+  onRemove: (i: number) => void
+  addLabel: string
+  emptyLabel: string
+  removeLabel: string
+}) {
+  return (
+    <>
+      {items.length === 0 && (
+        <p className="rounded-[10px] border border-dashed px-4 py-6 text-center text-[14px]" style={{ borderColor: 'rgba(7,2,51,0.2)', color: MUTED }}>
+          {emptyLabel}
+        </p>
+      )}
+      {items.map((item, i) => (
+        <section key={i} className="flex flex-col gap-5 rounded-[10px] border bg-white p-4 sm:p-5" style={{ borderColor: HAIRLINE }} aria-label={title(i)}>
+          <div className="flex items-center justify-between">
+            <h3 className="text-[16px] font-bold" style={{ color: C.navy }}>{title(i)}</h3>
+            <button
+              type="button"
+              onClick={() => onRemove(i)}
+              className="flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors hover:bg-[rgba(7,2,51,0.05)]"
+              style={{ color: MUTED }}
+            >
+              <Trash2 className="size-3.5" />
+              {removeLabel}
+            </button>
+          </div>
+          {render(item, i)}
+        </section>
+      ))}
+      {items.length < MAX_ENTRIES && (
+        <button
+          type="button"
+          onClick={onAdd}
+          className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#F8FAFD] px-6 text-[15px] font-medium shadow-[inset_0_0_0_1px_rgba(7,2,51,0.2)] transition-colors hover:bg-[#eef2f8]"
+          style={{ color: C.navy }}
+        >
+          <Plus className="size-4" />
+          {addLabel}
+        </button>
+      )}
+    </>
+  )
+}
+
+// ── Review ────────────────────────────────────────────────────────────
+
+function ReviewCard({ title, editLabel, onEdit, children }: { title: string, editLabel: string, onEdit: () => void, children: ReactNode }) {
+  return (
+    <section className="rounded-[10px] border bg-white p-2" style={{ borderColor: HAIRLINE }}>
+      <div className="flex items-center justify-between px-3 pt-2 pb-1">
+        <h3 className="text-[14px] font-bold" style={{ color: C.navy }}>{title}</h3>
+        <button type="button" onClick={onEdit} className="cursor-pointer text-[13px] font-medium transition-colors hover:text-[#2088EC]" style={{ color: C.blue }}>
+          {editLabel}
+        </button>
+      </div>
+      <dl>{children}</dl>
+    </section>
+  )
+}
+
+function ReviewRow({ label, value }: { label: string, value: string }) {
+  return (
+    <div className="flex items-start gap-3 rounded-[8px] px-3 py-2">
+      <dt className="w-[112px] shrink-0 pt-px text-[12px] font-semibold" style={{ ...SUPPORT_FONT, color: MUTED }}>{label}</dt>
+      <dd className="min-w-0 flex-1 text-[14px] break-words whitespace-pre-line" style={{ color: C.navy }}>{value.trim() || '—'}</dd>
+    </div>
+  )
+}
+
+function ReviewEmpty({ children }: { children: ReactNode }) {
+  return <p className="px-3 py-2 text-[14px]" style={{ color: MUTED }}>{children}</p>
+}
+
+// ── Fields ────────────────────────────────────────────────────────────
+// The product's floating-label field (styles/mtm-form.css). The optional tag
+// and hint sit under the box in the support face, as small muted text.
+
+interface FieldMeta {
+  label: string
+  error?: string
+  hint?: string
+  optionalLabel?: string
+}
+
+function FieldFoot({ id, error, hint, optionalLabel }: Omit<FieldMeta, 'label'> & { id: string }) {
+  if (error)
+    return <p id={`${id}-msg`} role="alert" className="mt-1 text-sm" style={{ color: C.red }}>{error}</p>
+  if (!hint && !optionalLabel)
+    return null
+  return (
+    <p id={`${id}-msg`} className="mt-1.5 px-1 text-[12px]" style={{ ...SUPPORT_FONT, color: MUTED }}>
+      {optionalLabel && <span className="font-semibold">{optionalLabel}</span>}
+      {optionalLabel && hint && ' · '}
+      {hint}
+    </p>
+  )
+}
+
+function describedBy(id: string, { error, hint, optionalLabel }: Omit<FieldMeta, 'label'>) {
+  return error || hint || optionalLabel ? `${id}-msg` : undefined
+}
+
+function TextField({ label, error, hint, optionalLabel, suffix, onValue, ...props }: FieldMeta & { suffix?: string, onValue: (v: string) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'>) {
+  const id = useId()
+  // A date field reads "empty" off :invalid, which needs `required`; an
+  // optional date still gets it for styling, while the form uses noValidate
+  // and checks dates itself.
+  const required = props.type === 'date' ? true : props.required
+  return (
+    <div>
+      <div className="mtm-field">
+        <label htmlFor={id}>{label}</label>
+        <input id={id} placeholder=" " aria-invalid={Boolean(error)} aria-describedby={describedBy(id, { error, hint, optionalLabel })} {...props} required={required} onChange={e => onValue(e.target.value)} />
+        {suffix && <span className="mtm-field-suffix" aria-hidden="true">{suffix}</span>}
+      </div>
+      <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
+    </div>
+  )
+}
+
+function AreaField({ label, error, hint, optionalLabel, onValue, ...props }: FieldMeta & { onValue: (v: string) => void } & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'onChange'>) {
+  const id = useId()
+  return (
+    <div>
+      <div className="mtm-field">
+        <label htmlFor={id}>{label}</label>
+        <textarea id={id} placeholder=" " aria-invalid={Boolean(error)} aria-describedby={describedBy(id, { error, hint, optionalLabel })} {...props} onChange={e => onValue(e.target.value)} />
+      </div>
+      <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
+    </div>
+  )
+}
+
+function SelectField({ label, error, hint, optionalLabel, onValue, children, ...props }: FieldMeta & { onValue: (v: string) => void, children: ReactNode } & Omit<SelectHTMLAttributes<HTMLSelectElement>, 'onChange'>) {
+  const id = useId()
+  return (
+    <div>
+      <div className="mtm-field">
+        <label htmlFor={id}>{label}</label>
+        <select id={id} aria-invalid={Boolean(error)} aria-describedby={describedBy(id, { error, hint, optionalLabel })} {...props} onChange={e => onValue(e.target.value)}>
+          <option value="" disabled>{label}</option>
+          {children}
+        </select>
+      </div>
+      <FieldFoot id={id} error={error} hint={hint} optionalLabel={optionalLabel} />
+    </div>
+  )
+}
+
+// A bold-ish label above a custom control, as the app's custom dropdowns and
+// date field keep theirs.
+function GroupLabel({ id, label, optionalLabel }: { id: string, label: string, optionalLabel?: string }) {
+  return (
+    <span id={id} className="mb-2 block px-1 text-[12px]" style={{ color: 'rgba(7,2,51,0.7)' }}>
+      {label}
+      {optionalLabel && <span className="ms-1.5" style={{ ...SUPPORT_FONT, color: MUTED }}>· {optionalLabel}</span>}
+    </span>
+  )
+}
+
+function SectionLabel({ children, hint }: { children: ReactNode, hint?: string }) {
+  return (
+    <div className="border-t pt-4" style={{ borderColor: HAIRLINE }}>
+      <h3 className="text-[14px] font-bold" style={{ color: C.navy }}>{children}</h3>
+      {hint && <p className="mt-0.5 text-[12px]" style={{ ...SUPPORT_FONT, color: MUTED }}>{hint}</p>}
+    </div>
+  )
+}
+
+const TILE_BASE = 'flex cursor-pointer items-center justify-center gap-2 border text-[14px] transition-colors'
+const tileState = (selected: boolean, error?: boolean) => selected
+  ? 'border-[#ff5a36] bg-[#fff1ec] font-semibold text-[#ff5a36]'
+  : `bg-white font-medium text-[#070233] hover:border-[rgba(7,2,51,0.4)] ${error ? 'border-[#ff1700]' : 'border-[rgba(7,2,51,0.15)]'}`
+
+// A single choice drawn as the product's option rows: white boxes with the
+// field hairline; the chosen one in the coral accent on its pale coral
+// ground, semibold, with a check.
+function ChoiceGroup({ label, error, optionalLabel, value, onValue, options, columns = 2 }: {
+  label: string
+  error?: string
+  optionalLabel?: string
+  value: string
+  onValue: (v: string) => void
+  options: { value: string, label: string }[]
+  columns?: 2 | 3
+}) {
+  const id = useId()
+  return (
+    <div role="radiogroup" aria-labelledby={`${id}-label`} aria-describedby={error ? `${id}-msg` : undefined}>
+      <GroupLabel id={`${id}-label`} label={label} optionalLabel={optionalLabel} />
+      <div className={`grid gap-3 ${columns === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+        {options.map((opt) => {
+          const selected = value === opt.value
+          return (
+            <button key={opt.value} type="button" role="radio" aria-checked={selected} onClick={() => onValue(opt.value)} className={`${TILE_BASE} h-[53px] rounded-[8px] px-3 ${tileState(selected, Boolean(error))}`}>
+              {opt.label}
+              {selected && <Check className="size-4 shrink-0" />}
+            </button>
+          )
+        })}
+      </div>
+      {error && <p id={`${id}-msg`} role="alert" className="mt-1 text-sm" style={{ color: C.red }}>{error}</p>}
+    </div>
+  )
+}
+
+// Several choices from a list, as checkable option tiles.
+function MultiChoice({ label, optionalLabel, options, value, onValue }: {
+  label: string
+  optionalLabel?: string
+  options: readonly string[]
+  value: string[]
+  onValue: (v: string[]) => void
+}) {
+  const id = useId()
+  return (
+    <div role="group" aria-labelledby={`${id}-label`}>
+      <GroupLabel id={`${id}-label`} label={label} optionalLabel={optionalLabel} />
+      <div className="grid grid-cols-2 gap-3">
+        {options.map((opt) => {
+          const selected = value.includes(opt)
+          return (
+            <button
+              key={opt}
+              type="button"
+              role="checkbox"
+              aria-checked={selected}
+              onClick={() => onValue(selected ? value.filter(x => x !== opt) : [...value, opt])}
+              className={`${TILE_BASE} h-[53px] justify-start rounded-[8px] px-4 text-start ${tileState(selected)}`}
+            >
+              <span className={`flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border ${selected ? 'border-[#ff5a36] bg-[#ff5a36] text-white' : 'border-[rgba(7,2,51,0.3)] bg-white'}`}>
+                {selected && <Check className="size-3" strokeWidth={3} />}
+              </span>
+              {opt}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// Days of the week as pill toggles (multi-select).
+function DayPicker({ label, optionalLabel, value, onValue, dayLabel }: {
+  label: string
+  optionalLabel?: string
+  value: string[]
+  onValue: (v: string[]) => void
+  dayLabel: (d: string) => string
+}) {
+  const id = useId()
+  return (
+    <div role="group" aria-labelledby={`${id}-label`}>
+      <GroupLabel id={`${id}-label`} label={label} optionalLabel={optionalLabel} />
+      <div className="grid grid-cols-7 gap-1.5">
+        {DAYS.map((d) => {
+          const selected = value.includes(d)
+          return (
+            <button
+              key={d}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onValue(selected ? value.filter(x => x !== d) : [...value, d])}
+              className={`${TILE_BASE} h-11 rounded-full px-0 text-[13px] ${tileState(selected)}`}
+            >
+              {dayLabel(d)}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// A 1–10 rating (pain, readiness). Clicking the chosen value again clears it.
+function Scale({ label, optionalLabel, value, onValue }: {
+  label: string
+  optionalLabel?: string
+  value: number | null
+  onValue: (v: number | null) => void
+}) {
+  const id = useId()
+  return (
+    <div role="radiogroup" aria-labelledby={`${id}-label`}>
+      <GroupLabel id={`${id}-label`} label={label} optionalLabel={optionalLabel} />
+      <div className="grid grid-cols-10 gap-1">
+        {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => {
+          const selected = value === n
+          return (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={`${n} / 10`}
+              onClick={() => onValue(selected ? null : n)}
+              className={`${TILE_BASE} h-11 rounded-[8px] px-0 ${tileState(selected)}`}
+            >
+              {n}
+            </button>
+          )
+        })}
+      </div>
+      <div className="mt-1 flex justify-between px-1 text-[11px]" style={{ ...SUPPORT_FONT, color: MUTED }}>
+        <span>1 · low</span>
+        <span>10 · high</span>
+      </div>
+    </div>
+  )
+}

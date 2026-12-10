@@ -1,0 +1,180 @@
+/* ── Monetiseur product fields ───────────────────────────────────────────────
+   Ported from the product app (Monetiseur Talent Management:
+   frontend/src/index.css, "Fields"), which draws @mtm/ui's inputs this way, so
+   the athlete form looks like the app the athlete is about to sign in to.
+
+   A 53px white box, 8px corners, a navy hairline at 15% that darkens to 40%
+   under the pointer and goes solid navy on focus; 14px semibold value; and the
+   label living in the box:
+   - empty and idle: the label is the placeholder, inside the box;
+   - focused: it floats onto the top border as a small tag;
+   - filled and left: a one-line field hides it (the value speaks for itself),
+     a text area and a date keep it on the border.
+
+   Markup: <div class="mtm-field"><label/><input placeholder=" "/></div>.
+   The blank placeholder is what lets :placeholder-shown read "empty". */
+
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/Inter.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+.mtm-field {
+  position: relative;
+}
+
+.mtm-field > :is(input, textarea) {
+  display: block;
+  width: 100%;
+  height: 53px;
+  padding-inline: 20px;
+  border: 1px solid rgba(7, 2, 51, 0.15);
+  border-radius: 8px;
+  background-color: #ffffff;
+  color: #070233;
+  font-size: 14px;
+  font-weight: 600;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.mtm-field > textarea {
+  height: auto;
+  min-height: 150px;
+  padding-block: 16px;
+  resize: vertical;
+}
+
+.mtm-field > :is(input, textarea)::placeholder {
+  color: transparent;
+}
+
+.mtm-field > :is(input, textarea):hover {
+  border-color: rgba(7, 2, 51, 0.4);
+}
+
+.mtm-field > :is(input, textarea):focus {
+  border-color: #070233;
+}
+
+.mtm-field > :is(input, textarea)[aria-invalid='true'] {
+  border-color: #ff1700;
+}
+
+/* Native selectors: the same box with a chevron. As in the app, a selector
+   carries no label tag (its first, empty option names it); the label stays in
+   the markup for screen readers. */
+.mtm-field > select {
+  display: block;
+  width: 100%;
+  height: 53px;
+  padding-inline: 20px 44px;
+  border: 1px solid rgba(7, 2, 51, 0.15);
+  border-radius: 8px;
+  background: #ffffff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23070233' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 18px center / 16px;
+  color: #070233;
+  font-size: 14px;
+  font-weight: 600;
+  outline: none;
+  appearance: none;
+  cursor: pointer;
+  transition: border-color 0.2s;
+}
+
+.mtm-field > select:hover {
+  border-color: rgba(7, 2, 51, 0.4);
+}
+
+.mtm-field > select:focus {
+  border-color: #070233;
+}
+
+.mtm-field > select[aria-invalid='true'] {
+  border-color: #ff1700;
+}
+
+.mtm-field > select:has(option[value='']:checked) {
+  color: rgba(7, 2, 51, 0.5);
+  font-weight: 500;
+}
+
+.mtm-field:has(> select) > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Room for a trailing unit (cm, kg) so the value never runs under it. */
+.mtm-field > input:has(+ .mtm-field-suffix) {
+  padding-inline-end: 52px;
+}
+
+.mtm-field-suffix {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 20px;
+  display: flex;
+  height: 53px;
+  align-items: center;
+  color: rgba(7, 2, 51, 0.5);
+  font-size: 14px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+/* The label's default: the tag on the border. */
+.mtm-field > label {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  inset-inline-start: 14px;
+  display: block;
+  max-width: calc(100% - 28px);
+  margin: 0;
+  padding: 0 6px;
+  overflow: hidden;
+  transform: translateY(-50%);
+  /* White from a little above the line down, so the border never runs
+     through the letters and no white tab shows on a grey page. */
+  background: linear-gradient(to bottom, transparent 35%, #fff 35%);
+  color: rgba(7, 2, 51, 0.7);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: top 0.2s, inset-inline-start 0.2s, font-size 0.2s, color 0.2s, opacity 0.2s, padding 0.2s;
+}
+
+/* Empty and idle: the label is the placeholder. */
+.mtm-field:has(> :is(input, textarea):placeholder-shown:not(:focus)) > label,
+.mtm-field:has(> input[type='date']:invalid:not(:focus)) > label {
+  top: 26.5px;
+  inset-inline-start: 20px;
+  max-width: calc(100% - 64px);
+  padding: 0;
+  background: transparent;
+  color: rgba(7, 2, 51, 0.5);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* A native date shows "dd.mm.yyyy" while empty; hide it under the label. */
+.mtm-field > input[type='date']:invalid:not(:focus)::-webkit-datetime-edit {
+  color: transparent;
+}
+
+/* A one-line text field, filled and left. */
+.mtm-field:has(> input:not([type='date']):not(:placeholder-shown):not(:focus)) > label {
+  opacity: 0;
+}

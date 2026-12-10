@@ -11,6 +11,10 @@ export const IMAGES = {
     faviconSvg: '/images/brand/favicon.svg',
   },
   olympicRings: '/images/olympic-rings.webp',
+  // Sign-in shell mark, copied from the product app (frontend/public/images/auth).
+  auth: {
+    logoWhite: '/images/auth/logo-white.svg',
+  },
   howItWorks: {
     step1: '/images/howitoworks1.avif',
     step2: '/images/howitoworks2.png',

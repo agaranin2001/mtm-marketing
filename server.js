@@ -12,6 +12,15 @@ const port = process.env.PORT || 3000
 
 const app = express()
 
+// Unlisted pages: tell search engines not to index them. The SPA also adds a
+// robots meta tag, but the header covers crawlers that don't run JS.
+const NOINDEX_PATHS = ['/athlete-form']
+app.use((req, res, next) => {
+  if (NOINDEX_PATHS.some(p => req.path === p || req.path.startsWith(`${p}/`)))
+    res.set('X-Robots-Tag', 'noindex, nofollow')
+  next()
+})
+
 // VitePress cleanUrls: for an extensionless request, serve `<path>.html` when it
 // exists. This must run BEFORE express.static so a guide page (e.g.
 // /docs/guide/foo → foo.html) wins over a same-named lessons directory
